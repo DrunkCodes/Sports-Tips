@@ -1,0 +1,63 @@
+# Behavioral Engine, Trust Score & Bankroll Rules
+
+engine:
+  min_sample_games: 6               # Minimum completed matches per team before evaluating
+  bayes_shrinkage_k: 4.0            # Empirical Bayes stabilization weight toward league prior
+  max_entropy_cv_percentile: 0.78   # Reject chaotic teams in the worst 22% of score dispersion
+  major_fallback_trigger_count: 2   # Only include Major League picks if Non-Major picks < 2 (or Trust Score >= 82)
+  odds_api_daily_credit_cap: 10     # Strict guard: max 10 requests/day (~300/month, safely inside 500 free limit)
+
+scoring:
+  min_publish_trust_score: 71       # Hard cutoff: anything < 71/100 is discarded (paired with strict per-pillar floors below)
+  min_consistency_score: 20         # Pillar 1 floor (out of 35)
+  min_catalyst_score: 15            # Pillar 2 floor (out of 35) — blocks weak-catalyst "fake value" traps!
+  min_value_score: 12               # Pillar 3 floor (out of 30)
+  min_ev_percent: 4.0               # Minimum +4.0% Expected Value over de-vigged market probability
+  extreme_divergence_ev_cap: 28.0   # >28% EV flags potential unannounced suspension/rotation trap -> DM alert
+  min_playable_odds: 1.52           # Minimum decimal odds for standalone Singles
+  max_playable_odds: 2.35           # Maximum decimal odds for standalone Singles (keeps hit rate high & smooth)
+
+  weights:
+    consistency_max: 35             # Pillar 1: Regime hit rate + low entropy/CV
+    catalyst_max: 35                # Pillar 2: Rest delta, bus/road compression, collapse/lock clash
+    value_max: 30                   # Pillar 3: Model probability vs de-vigged market implied probability
+
+staking:
+  # Progressive Trust Score Ladders: each additional game added on the same day must clear a higher Trust Score!
+  main_progressive_thresholds: [71, 74, 77, 80, 84, 88]
+  sportybet_progressive_thresholds: [72, 76, 81, 85]
+  max_daily_singles: 6
+  max_sportybet_specials: 4
+  tiers:
+    tier_b:
+      min_score: 70
+      max_score: 77
+      units: 1.0
+      label: "Solid Pick"
+    tier_a:
+      min_score: 78
+      max_score: 85
+      units: 1.5
+      label: "High Confidence"
+    tier_s:
+      min_score: 86
+      max_score: 100
+      units: 2.0
+      label: "Top Pick"
+
+bankroll_simulation:
+  starting_amount: 1000.0
+  max_per_game_fraction: 0.08       # Max 8% (80 on 1,000) risked on any single game (protects 1-game days!)
+  two_game_daily_fraction: 0.14     # 2 games = 7% each (70 per game = 140 total on 1,000)
+  max_daily_fraction: 0.20          # 3+ games = 20% total cap split equally across the day's picks
+
+safety_double:
+  enabled: true
+  stake_units: 0.5
+  min_leg_trust_score: 76
+  min_leg_fair_prob: 0.71           # >= 71% true win probability per leg
+  min_leg_ev_percent: 3.0
+  min_leg_odds: 1.35
+  max_leg_odds: 1.60
+  min_combined_odds: 1.85
+  max_combined_odds: 2.40

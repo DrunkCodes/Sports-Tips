@@ -1,0 +1,17 @@
+services:
+  sports-tips-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: my-sports-tips-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

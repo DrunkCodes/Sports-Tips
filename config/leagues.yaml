@@ -1,0 +1,331 @@
+# Curated 80/20 League Universe
+# tier: "non_major" (Primary 80% Engine) | "major" (Secondary 20% Weekday Gap Filler)
+
+soccer:
+  # --- PRIMARY ENGINE: NON-MAJOR / TIER-2 & SECONDARY PRO (80%) ---
+  - id: eng_champ
+    name: "England Championship"
+    country: "England"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 6
+    relegation_spots: 3
+    fduk_code: "E1"
+    espn_slug: "eng.2"
+    kambi_terms: ["Championship"]
+    odds_api_key: "soccer_efl_champ"
+
+  - id: eng_league1
+    name: "England League One"
+    country: "England"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 6
+    relegation_spots: 4
+    fduk_code: "E2"
+    espn_slug: "eng.3"
+    kambi_terms: ["League One"]
+    odds_api_key: "soccer_england_league1"
+
+  - id: eng_league2
+    name: "England League Two"
+    country: "England"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 3
+    playoff_cutoff: 7
+    relegation_spots: 2
+    fduk_code: "E3"
+    espn_slug: "eng.4"
+    kambi_terms: ["League Two"]
+    odds_api_key: "soccer_england_league2"
+
+  - id: ita_serie_b
+    name: "Italy Serie B"
+    country: "Italy"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 8
+    relegation_spots: 5
+    fduk_code: "I2"
+    espn_slug: "ita.2"
+    kambi_terms: ["Serie B"]
+    odds_api_key: "soccer_italy_serie_b"
+
+  - id: esp_segunda
+    name: "Spain LaLiga 2"
+    country: "Spain"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 6
+    relegation_spots: 4
+    fduk_code: "SP2"
+    espn_slug: "esp.2"
+    kambi_terms: ["LaLiga 2", "Segunda"]
+    odds_api_key: "soccer_spain_segunda_division"
+
+  - id: ger_bundesliga2
+    name: "Germany 2. Bundesliga"
+    country: "Germany"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 3
+    relegation_spots: 3
+    fduk_code: "D2"
+    espn_slug: "ger.2"
+    openligadb_shortcut: "bl2"
+    kambi_terms: ["2. Bundesliga"]
+    odds_api_key: "soccer_germany_bundesliga2"
+
+  - id: ger_3liga
+    name: "Germany 3. Liga"
+    country: "Germany"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 3
+    relegation_spots: 4
+    openligadb_shortcut: "bl3"
+    kambi_terms: ["3. Liga"]
+    odds_api_key: "soccer_germany_liga3"
+
+  - id: fra_ligue2
+    name: "France Ligue 2"
+    country: "France"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 5
+    relegation_spots: 3
+    fduk_code: "F2"
+    espn_slug: "fra.2"
+    kambi_terms: ["Ligue 2"]
+    odds_api_key: "soccer_france_ligue_two"
+
+  - id: ned_eerste
+    name: "Netherlands Eerste Divisie"
+    country: "Netherlands"
+    tier: "non_major"
+    enabled: true
+    espn_slug: "ned.2"
+    kambi_terms: ["Eerste Divisie", "Keuken Kampioen"]
+
+  - id: sco_champ
+    name: "Scotland Championship"
+    country: "Scotland"
+    tier: "non_major"
+    enabled: true
+    fduk_code: "SC1"
+    espn_slug: "sco.2"
+    kambi_terms: ["Championship"]
+
+  - id: bel_pro
+    name: "Belgium Pro League"
+    country: "Belgium"
+    tier: "non_major"
+    enabled: true
+    fduk_code: "B1"
+    espn_slug: "bel.1"
+    kambi_terms: ["First Division A", "Pro League", "Jupiler"]
+    odds_api_key: "soccer_belgium_first_div"
+
+  - id: tur_super
+    name: "Turkey Super Lig"
+    country: "Turkey"
+    tier: "non_major"
+    enabled: true
+    fduk_code: "T1"
+    espn_slug: "tur.1"
+    kambi_terms: ["Super Lig", "Süper Lig"]
+    odds_api_key: "soccer_turkey_super_league"
+
+  - id: por_primeira
+    name: "Portugal Primeira Liga"
+    country: "Portugal"
+    tier: "non_major"
+    enabled: true
+    fduk_code: "P1"
+    espn_slug: "por.1"
+    kambi_terms: ["Primeira Liga", "Liga Portugal"]
+    odds_api_key: "soccer_portugal_primeira_liga"
+
+  - id: bra_serie_b
+    name: "Brazil Serie B"
+    country: "Brazil"
+    tier: "non_major"
+    enabled: true
+    espn_slug: "bra.2"
+    kambi_terms: ["Serie B", "Série B"]
+    odds_api_key: "soccer_brazil_serie_b"
+
+  # --- SECONDARY ENGINE: MAJOR LEAGUES (20% WEEKDAY FALLBACK) ---
+  - id: eng_epl
+    name: "England Premier League"
+    country: "England"
+    tier: "major"
+    enabled: true
+    fduk_code: "E0"
+    espn_slug: "eng.1"
+    kambi_terms: ["Premier League"]
+    odds_api_key: "soccer_epl"
+
+  - id: esp_laliga
+    name: "Spain LaLiga"
+    country: "Spain"
+    tier: "major"
+    enabled: true
+    fduk_code: "SP1"
+    espn_slug: "esp.1"
+    kambi_terms: ["LaLiga"]
+    odds_api_key: "soccer_spain_la_liga"
+
+  - id: ita_serie_a
+    name: "Italy Serie A"
+    country: "Italy"
+    tier: "major"
+    enabled: true
+    fduk_code: "I1"
+    espn_slug: "ita.1"
+    kambi_terms: ["Serie A"]
+    odds_api_key: "soccer_italy_serie_a"
+
+  - id: ger_bundesliga
+    name: "Germany Bundesliga"
+    country: "Germany"
+    tier: "major"
+    enabled: true
+    fduk_code: "D1"
+    espn_slug: "ger.1"
+    kambi_terms: ["Bundesliga"]
+    odds_api_key: "soccer_germany_bundesliga"
+
+  - id: fra_ligue1
+    name: "France Ligue 1"
+    country: "France"
+    tier: "major"
+    enabled: true
+    fduk_code: "F1"
+    espn_slug: "fra.1"
+    kambi_terms: ["Ligue 1"]
+    odds_api_key: "soccer_france_ligue_one"
+
+hockey:
+  # --- PRIMARY ENGINE: NON-MAJOR / BUS & SECONDARY LEAGUES (80%) ---
+  - id: ahl
+    name: "AHL (American Hockey League)"
+    country: "North America"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 4
+    playoff_cutoff: 23
+    relegation_spots: 0
+    has_relegation: false
+    hockeytech_client: "ahl"
+    kambi_terms: ["AHL"]
+    odds_api_key: "icehockey_ahl"
+
+  - id: ger_del2
+    name: "Germany DEL2"
+    country: "Germany"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 10
+    relegation_spots: 4
+    has_relegation: true
+    openligadb_shortcut: "DEL2"
+    kambi_terms: ["2. Bundesliga", "DEL 2", "DEL2"]
+
+  - id: ger_del
+    name: "Germany DEL"
+    country: "Germany"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 10
+    relegation_spots: 1
+    has_relegation: true
+    openligadb_shortcut: "del"
+    kambi_terms: ["DEL Bundesliga", "DEL"]
+
+  - id: swe_shl
+    name: "Sweden SHL"
+    country: "Sweden"
+    tier: "non_major"
+    enabled: true
+    kambi_terms: ["SHL"]
+    odds_api_key: "icehockey_sweden_hockey_league"
+
+  - id: swe_allsvenskan
+    name: "Sweden HockeyAllsvenskan"
+    country: "Sweden"
+    tier: "non_major"
+    enabled: true
+    kambi_terms: ["HockeyAllsvenskan"]
+    odds_api_key: "icehockey_sweden_allsvenskan"
+
+  - id: fin_liiga
+    name: "Finland Liiga"
+    country: "Finland"
+    tier: "non_major"
+    enabled: true
+    kambi_terms: ["Liiga", "SM-Liiga"]
+    odds_api_key: "icehockey_liiga"
+
+  # --- SECONDARY ENGINE: MAJOR HOCKEY (20% WEEKDAY FALLBACK) ---
+  - id: nhl
+    name: "NHL"
+    country: "North America"
+    tier: "major"
+    enabled: true
+    promotion_spots: 4
+    playoff_cutoff: 16
+    relegation_spots: 0
+    has_relegation: false
+    espn_slug: "nhl"
+    kambi_terms: ["NHL"]
+    odds_api_key: "icehockey_nhl"
+
+basketball:
+  # --- PRIMARY ENGINE: NON-MAJOR / MID-MAJOR & EURO DOMESTIC (80%) ---
+  - id: ncaab_mid_major
+    name: "NCAA D1 Mid-Major Basketball"
+    country: "USA"
+    tier: "non_major"
+    enabled: true
+    espn_slug: "mens-college-basketball"
+    espn_groups: "50"
+    exclude_power_conferences: ["ACC", "Big 12", "Big East", "Big Ten", "SEC"]
+    kambi_terms: ["NCAAB", "College Basketball"]
+    odds_api_key: "basketball_ncaab"
+
+  - id: euroleague_domestic
+    name: "EuroLeague & European Pro"
+    country: "Europe"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 12
+    relegation_spots: 0
+    has_relegation: false
+    kambi_terms: ["Euroleague", "EuroCup", "Liga ACB", "Lega A", "Super League"]
+    odds_api_key: "basketball_euroleague"
+
+  # --- SECONDARY ENGINE: MAJOR BASKETBALL (20% WEEKDAY FALLBACK) ---
+  - id: nba
+    name: "NBA"
+    country: "North America"
+    tier: "major"
+    enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 20
+    relegation_spots: 0
+    has_relegation: false
+    espn_slug: "nba"
+    kambi_terms: ["NBA"]
+    odds_api_key: "basketball_nba"

@@ -1,0 +1,22 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Database & runtime data
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.gz
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/

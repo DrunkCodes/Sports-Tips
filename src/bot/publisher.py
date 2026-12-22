@@ -61,13 +61,16 @@ def get_bankroll_params(thresholds: dict[str, Any]) -> tuple[float, float, float
     )
 
 
-def build_single_pick_keyboard(pick_id: int) -> InlineKeyboardMarkup:
+def build_single_pick_keyboard(pick_id: int, label_preview: str = "") -> InlineKeyboardMarkup:
+    btn_txt = f"✅ Post: {label_preview[:42]}" if label_preview else "✅ Post This Pick to Channel"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Post This Pick to Channel", callback_data=f"post_single_pick:{pick_id}"),
-                InlineKeyboardButton(text="❌ Discard", callback_data=f"discard_single_pick:{pick_id}"),
-            ]
+                InlineKeyboardButton(text=btn_txt, callback_data=f"post_single_pick:{pick_id}"),
+            ],
+            [
+                InlineKeyboardButton(text="❌ Discard Draft", callback_data=f"discard_single_pick:{pick_id}"),
+            ],
         ]
     )
 
@@ -284,7 +287,7 @@ async def execute_morning_pipeline(
     news_verdicts: dict[str, Any] = {}
     vetoed_notes: list[str] = []
     step_down_notes: list[str] = []
-    if settings.gemini_api_key and (singles or sporty_specials or traps):
+    if (settings.nvidia_api_key or settings.gemini_api_key) and (singles or sporty_specials or traps):
         k_store = KnowledgeStore(settings.abs_database_path.parent / "knowledge")
         guard_batch = [*singles, *sporty_specials, *traps[:5]]
         lg_notes = {c.match.league_id: k_store.read_league_notes(c.match.league_id) for c in guard_batch}
@@ -293,6 +296,8 @@ async def execute_morning_pipeline(
             api_key=settings.gemini_api_key,
             model=settings.gemini_model,
             league_notes_map=lg_notes,
+            nvidia_api_key=settings.nvidia_api_key,
+            nvidia_model=settings.nvidia_model,
         )
 
         def _filter_by_news(items: list[Any]) -> list[Any]:

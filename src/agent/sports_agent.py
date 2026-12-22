@@ -10,10 +10,17 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from src.agent.knowledge_store import KnowledgeStore
-from src.agent.news_guard import search_web_with_gemini
+from src.agent.news_guard import (
+    post_gemini_with_fallback,
+    post_nvidia_with_fallback,
+    search_web_with_gemini,
+    strip_thinking_tags,
+)
 from src.config import LeagueConfig, Settings
 from src.db.models import MatchRecord, PublishedPick
 from src.db.repository import Repository
+from src.ingest.kambi_odds import sync_kambi_odds
+from src.ingest.sportybet_ng import sync_sportybet_ng_early_payout_odds
 from src.engine.context_nuances import (
     analyze_recent_process,
     build_league_standings,
@@ -42,18 +49,50 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "name": "list_upcoming_slate",
         "description": (
-            "Lists upcoming scheduled matches (with odds counts), today's qualifying picks, and any "
-            "held-back manual-check matches over the next 36 hours."
+            "Lists upcoming scheduled matches (both with and without odds yet), today's qualifying picks, "
+            "and any held-back manual-check matches over the next 48 hours. Can filter by sport or league_id."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "hours_ahead": {
                     "type": "integer",
-                    "description": "Hours ahead to look (default 36, max 72).",
+                    "description": "Hours ahead to look (default 48, max 96).",
+                },
+                "sport_filter": {
+                    "type": "string",
+                    "description": "Optional sport filter: 'soccer', 'hockey', or 'basketball'.",
+                },
+                "league_id": {
+                    "type": "string",
+                    "description": "Optional league_id filter (e.g. 'nba', 'nhl', 'fin_liiga', 'eng_epl').",
+                },
+            },
+        },
+    },
+    {
+        "name": "refresh_live_odds",
+        "description": (
+            "Pulls fresh live pre-match odds from Kambi and SportyBet right now (~4 seconds) when odds "
+            "look stale or a match has 0 odds lines in DB."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sport": {
+                    "type": "string",
+                    "description": "Optional sport to refresh: 'all', 'soccer', 'hockey', or 'basketball'.",
                 }
             },
         },
+    },
+    {
+        "name": "get_system_config_and_leagues",
+        "description": (
+            "Shows active/disabled leagues, current thresholds (min odds, trust floors, EV caps), and any "
+            "active learned overrides."
+        ),
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "inspect_match_options",
@@ -167,11 +206,14 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "market_label": {
                     "type": "string",
-                    "description": "Clean human-readable pick label, e.g. 'Aston Villa — Over 1.5 Team Bookings (Cards)'.",
+                    "description": "Clean market/selection label WITHOUT repeating 'Home vs Away', e.g. 'Over 163.5 Total Points' or 'Aston Villa — Over 1.5 Team Bookings (Cards)'.",
                 },
                 "custom_odds": {
                     "type": "number",
-                    "description": "Optional decimal odds if the admin gave a custom bookmaker price not in DB (0 to auto-use DB odds).",
+                    "description": (
+                        "ONLY set this if the admin explicitly typed a specific decimal odds number in their message! "
+                        "NEVER invent, estimate, or guess custom_odds. Leave 0 to use verified live DB odds."
+                    ),
                 },
                 "reason_1": {
                     "type": "string",
@@ -189,16 +231,15 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
 
 SYSTEM_PROMPT = (
     "You are the Sports-Tips Quantitative Strategist & Admin Assistant inside the admin's private Telegram DM.\n"
-    "Principles:\n"
-    "1. Ground EVERY answer in real tool outputs from the live SQLite database, League DNA profiles, and web news — never invent odds or stats.\n"
-    "2. Apply game theory and first principles: when stepping down risk on a held-back pick, keep the SAME directional edge/team "
-    "(e.g. Villa O2.5 -> Villa O1.5 cards, or Under 9.5 -> Under 11.5 corners) rather than blindly flipping teams or sides, "
-    "and warn the admin if a suggested swap flips against the model's projection.\n"
-    "3. Respect bookmaker availability: prefer universal lines (>=1.42 for corners/cards, >=1.30 for standard markets). "
-    "For Ice Hockey picks, always check confirmed starting vs backup goalies via `search_match_news` when asked to evaluate a match.\n"
-    "4. When the admin asks to post or stage a held-back/custom pick for the channel, call `stage_pick_for_channel` — "
-    "the Telegram UI will automatically show a 1-tap [Post to Channel] confirmation button so nothing posts without their tap.\n"
-    "5. Keep replies concise, crisp, and Telegram-friendly (short paragraphs or bullet points, no markdown tables)."
+    "STRICT RULES:\n"
+    "1. Ground EVERY answer in real tool outputs from the live SQLite database, League DNA profiles, and Google News — NEVER invent, estimate, or guess odds, lines, or kickoff times.\n"
+    "2. ALWAYS respect the exact CURRENT TIME provided below. Never say a match starts 'in 4 hours' if kickoff is 20 minutes away or already started!\n"
+    "3. NEVER silently switch to a different match! If the admin says 'step it down and post it' referring to a match discussed earlier (e.g. Orlando Magic), and that match has already kicked off or lacks the requested line in DB, STOP and tell the admin clearly — NEVER substitute another match from another league.\n"
+    "4. NEVER pass estimated/guessed `custom_odds` to `stage_pick_for_channel`. Only pass `custom_odds` if the admin explicitly typed an exact decimal odds number. Otherwise, ONLY stage lines that exist in DB odds (or ask the admin what odds their bookmaker shows for the stepped-down line first).\n"
+    "5. When stepping down risk on a held-back pick, keep the SAME directional edge/team (e.g. Villa O2.5 -> Villa O1.5 cards, or Under 9.5 -> Under 11.5 corners) and warn if a swap flips against the model.\n"
+    "6. Respect bookmaker availability: prefer universal lines (>=1.42 for corners/cards, >=1.30 for standard markets). For Ice Hockey picks, check starting vs backup goalies via `search_match_news`.\n"
+    "7. When calling `stage_pick_for_channel`, NEVER repeat 'Home vs Away' inside `market_label`. Clearly state the exact match, kickoff date/time, line, and verified odds so the admin can review before tapping the 1-tap Post button.\n"
+    "8. Keep replies concise, crisp, and Telegram-friendly (short paragraphs/bullets, no markdown tables, never mention internal Python tool names to the user)."
 )
 
 
@@ -226,18 +267,17 @@ class SportsAdminAgent:
     def clear_history(self) -> None:
         self.history.clear()
 
-    def _find_upcoming_match(self, team_query: str, hours_ahead: int = 72) -> MatchRecord | None:
+    def _find_match_near_now(self, team_query: str, hours_ahead: int = 96, hours_back: int = 48) -> MatchRecord | None:
         q = team_query.strip().lower()
         if not q:
             return None
         now = datetime.now(timezone.utc)
+        # Check upcoming scheduled matches first
         upcoming = self.repo.get_upcoming_matches(now - timedelta(hours=3), now + timedelta(hours=hours_ahead))
-        # Exact substring match on home/away team first
         for m in upcoming:
             blob = f"{m.home_team} {m.away_team} {m.home_canonical} {m.away_canonical}".lower()
             if q in blob:
                 return m
-        # Token overlap fallback
         q_tokens = {t for t in q.replace("vs", " ").split() if len(t) >= 3}
         best: tuple[int, MatchRecord | None] = (0, None)
         for m in upcoming:
@@ -245,10 +285,42 @@ class SportsAdminAgent:
             hits = sum(1 for tok in q_tokens if tok in blob)
             if hits > best[0]:
                 best = (hits, m)
-        return best[1]
+        if best[1] is not None:
+            return best[1]
+
+        # Fallback: recently completed matches (last 48h) so user can ask about games that just finished!
+        from sqlalchemy import select
+        with self.repo.session() as s:
+            recent = list(
+                s.scalars(
+                    select(MatchRecord)
+                    .where(
+                        MatchRecord.kickoff_utc >= now - timedelta(hours=hours_back),
+                        MatchRecord.kickoff_utc <= now + timedelta(hours=hours_ahead),
+                    )
+                    .order_by(MatchRecord.kickoff_utc.desc())
+                ).all()
+            )
+        for m in recent:
+            blob = f"{m.home_team} {m.away_team} {m.home_canonical} {m.away_canonical}".lower()
+            if q in blob:
+                return m
+        best_r: tuple[int, MatchRecord | None] = (0, None)
+        for m in recent:
+            blob = f"{m.home_team} {m.away_team} {m.home_canonical} {m.away_canonical}".lower()
+            hits = sum(1 for tok in q_tokens if tok in blob)
+            if hits > best_r[0]:
+                best_r = (hits, m)
+        return best_r[1]
+
+    def _find_upcoming_match(self, team_query: str, hours_ahead: int = 96) -> MatchRecord | None:
+        m = self._find_match_near_now(team_query, hours_ahead=hours_ahead, hours_back=0)
+        return m if (m and m.status == "scheduled") else None
 
     def _tool_list_upcoming_slate(self, args: dict[str, Any]) -> dict[str, Any]:
-        hours = min(72, max(6, int(args.get("hours_ahead") or 36)))
+        hours = min(96, max(6, int(args.get("hours_ahead") or 48)))
+        sp_filter = str(args.get("sport_filter") or "").strip().lower()
+        lg_filter = str(args.get("league_id") or "").strip().lower()
         now = datetime.now(timezone.utc)
         singles, sporty, dbl, traps = evaluate_upcoming_slate(
             self.repo, self.leagues, self.thresholds, horizon_hours=hours, as_of_utc=now
@@ -256,18 +328,28 @@ class SportsAdminAgent:
         upcoming = self.repo.get_upcoming_matches(now, now + timedelta(hours=hours))
         league_map = {lg.id: lg for lg in self.leagues if lg.enabled}
         active_matches = []
+        by_league_counts: dict[str, dict[str, int]] = {}
         for m in upcoming:
             if m.league_id not in league_map:
                 continue
-            odds = self.repo.get_odds_for_match(m.match_key)
-            if not odds:
+            if sp_filter and m.sport != sp_filter:
                 continue
+            if lg_filter and m.league_id != lg_filter:
+                continue
+            odds = self.repo.get_odds_for_match(m.match_key)
+            lc = by_league_counts.setdefault(m.league_id, {"total": 0, "with_odds": 0})
+            lc["total"] += 1
+            if odds:
+                lc["with_odds"] += 1
+            mins_to_ko = int(round((m.kickoff_utc - now).total_seconds() / 60.0))
             active_matches.append(
                 {
+                    "sport": m.sport,
                     "league": m.league_name,
                     "league_id": m.league_id,
                     "match": f"{m.home_team} vs {m.away_team}",
                     "kickoff_utc": m.kickoff_utc.strftime("%Y-%m-%d %H:%M"),
+                    "minutes_until_kickoff": mins_to_ko,
                     "odds_lines": len(odds),
                 }
             )
@@ -308,15 +390,50 @@ class SportsAdminAgent:
                 }
                 for t in traps[:8]
             ],
-            "upcoming_with_odds_count": len(active_matches),
-            "upcoming_sample": active_matches[:25],
+            "by_league_counts": by_league_counts,
+            "upcoming_total": len(active_matches),
+            "upcoming_sample": active_matches[:40],
+        }
+
+    async def _tool_refresh_live_odds(self, args: dict[str, Any]) -> dict[str, Any]:
+        sport = str(args.get("sport") or "all").strip().lower()
+        target_lgs = [
+            lg for lg in self.leagues
+            if lg.enabled and (sport in ("", "all") or lg.sport == sport)
+        ]
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; SportsTipsBot/3.0)", "Accept": "application/json, */*"}
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
+            k_res = await sync_kambi_odds(client, self.repo, target_lgs)
+            sb_res = {"events_matched": 0, "odds_upserted": 0}
+            if sport in ("", "all", "soccer"):
+                sb_res = await sync_sportybet_ng_early_payout_odds(client, self.repo, target_lgs, max_pages=3)
+        return {"refreshed": True, "kambi": k_res, "sportybet_ng": sb_res}
+
+    def _tool_get_system_config_and_leagues(self) -> dict[str, Any]:
+        sc = self.thresholds.get("scoring") or {}
+        return {
+            "active_leagues_by_sport": {
+                sp: [lg.id for lg in self.leagues if lg.enabled and lg.sport == sp]
+                for sp in ("soccer", "hockey", "basketball")
+            },
+            "disabled_leagues": [lg.id for lg in self.leagues if not lg.enabled],
+            "scoring_thresholds": {
+                "min_publish_trust_score": sc.get("min_publish_trust_score"),
+                "min_playable_odds": sc.get("min_playable_odds"),
+                "min_derivative_odds": sc.get("min_derivative_odds"),
+                "max_playable_odds": sc.get("max_playable_odds"),
+                "extreme_divergence_ev_cap": sc.get("extreme_divergence_ev_cap"),
+                "derivative_divergence_ev_cap": sc.get("derivative_divergence_ev_cap"),
+            },
+            "last_sync_utc": self.repo.get_state("last_sync_utc", "Unknown"),
+            "publish_mode": self.repo.get_state("publish_mode", self.settings.default_publish_mode),
         }
 
     def _tool_inspect_match_options(self, args: dict[str, Any]) -> dict[str, Any]:
         q = str(args.get("team_query") or "")
-        match = self._find_upcoming_match(q)
+        match = self._find_match_near_now(q, hours_ahead=96, hours_back=48)
         if not match:
-            return {"error": f"No upcoming scheduled match found matching '{q}' in the next 72 hours."}
+            return {"error": f"No upcoming or recent (48h) match found matching '{q}'."}
 
         league_map = {lg.id: lg for lg in self.leagues}
         lg = league_map.get(match.league_id)
@@ -396,6 +513,10 @@ class SportsAdminAgent:
         return {
             "match": f"{match.home_team} vs {match.away_team}",
             "match_key": match.match_key,
+            "status": match.status,
+            "final_score": f"{match.home_score}-{match.away_score}" if match.home_score is not None else None,
+            "actual_corners": f"{match.home_corners}-{match.away_corners}" if match.home_corners is not None else None,
+            "actual_cards": f"{match.home_cards}-{match.away_cards}" if match.home_cards is not None else None,
             "league": match.league_name,
             "league_id": match.league_id,
             "kickoff_utc": match.kickoff_utc.strftime("%Y-%m-%d %H:%M"),
@@ -498,12 +619,19 @@ class SportsAdminAgent:
         q = str(args.get("team_query") or "")
         match = self._find_upcoming_match(q)
         if not match:
-            return {"error": f"Could not find an upcoming match for '{q}'."}
+            return {"error": f"Could not find an upcoming (not yet started) match for '{q}'. Do NOT substitute another match — inform the admin."}
+        if match.kickoff_utc <= datetime.now(timezone.utc):
+            return {"error": f"{match.home_team} vs {match.away_team} has already kicked off ({match.kickoff_utc.strftime('%H:%M UTC')}). Do NOT substitute another match — inform the admin."}
 
         mcode = str(args.get("market_code") or "").strip().lower()
         sel = str(args.get("selection") or "").strip().lower()
         line = round(float(args.get("line") or 0.0), 2)
         label = str(args.get("market_label") or f"{mcode} {sel} {line:g}").strip()
+        # Strip accidental duplicate "Home vs Away — " prefix
+        for sep in (" — ", " - ", ": "):
+            if " vs " in label.split(sep)[0].lower() and sep in label:
+                label = label.split(sep, 1)[1].strip()
+                break
         custom_odds = float(args.get("custom_odds") or 0.0)
 
         # Look up matching DB odds snapshot if available
@@ -617,6 +745,10 @@ class SportsAdminAgent:
     async def _dispatch_tool(self, name: str, args: dict[str, Any], staged_ids_out: list[int]) -> dict[str, Any]:
         if name == "list_upcoming_slate":
             return self._tool_list_upcoming_slate(args)
+        if name == "refresh_live_odds":
+            return await self._tool_refresh_live_odds(args)
+        if name == "get_system_config_and_leagues":
+            return self._tool_get_system_config_and_leagues()
         if name == "inspect_match_options":
             return self._tool_inspect_match_options(args)
         if name == "search_match_news":
@@ -634,36 +766,134 @@ class SportsAdminAgent:
             return self._tool_stage_pick_for_channel(args, staged_ids_out)
         return {"error": f"Unknown tool: {name}"}
 
+    def _build_time_banner(self) -> str:
+        now_utc = datetime.now(timezone.utc)
+        try:
+            tz = ZoneInfo(self.settings.bot_timezone)
+        except Exception:
+            tz = ZoneInfo("UTC")
+        now_local = now_utc.astimezone(tz)
+        return (
+            f"\nCURRENT TIME: {now_utc.strftime('%Y-%m-%d %H:%M UTC')} "
+            f"({now_local.strftime('%a %d %b %Y %H:%M')} {self.settings.bot_timezone}).\n"
+            "Matches with kickoff_utc earlier than CURRENT TIME have ALREADY STARTED — never stage started matches."
+        )
+
+    async def _chat_via_nvidia(self, user_message: str, staged_ids: list[int], called_tools: list[str]) -> str | None:
+        openai_tools = [{"type": "function", "function": decl} for decl in TOOL_DECLARATIONS]
+        # Convert rolling Gemini-style history into OpenAI messages
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT + self._build_time_banner()}]
+        for turn in self.history:
+            role = "assistant" if turn["role"] == "model" else "user"
+            txt = "\n".join(str(p.get("text") or "") for p in (turn.get("parts") or []) if p.get("text")).strip()
+            if txt:
+                msgs.append({"role": role, "content": txt})
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for _step in range(5):
+                try:
+                    resp = await post_nvidia_with_fallback(
+                        client,
+                        self.settings.nvidia_api_key,
+                        self.settings.nvidia_model,
+                        {
+                            "messages": msgs,
+                            "tools": openai_tools,
+                            "temperature": 0.2,
+                            "max_tokens": 1100,
+                        },
+                        fallback_model=self.settings.nvidia_fallback_model,
+                    )
+                except Exception as exc:
+                    logger.warning("SportsAdminAgent NVIDIA failed: %s", exc)
+                    return None
+
+                if resp.status_code != 200:
+                    logger.warning("SportsAdminAgent NVIDIA HTTP %s: %s", resp.status_code, resp.text[:180])
+                    return None
+
+                choice_msg = ((resp.json().get("choices") or [{}])[0].get("message")) or {}
+                tool_calls = choice_msg.get("tool_calls") or []
+                if not tool_calls:
+                    reply_text = strip_thinking_tags(str(choice_msg.get("content") or ""))
+                    return reply_text or "Done."
+
+                msgs.append(
+                    {
+                        "role": "assistant",
+                        "content": choice_msg.get("content") or "",
+                        "tool_calls": tool_calls,
+                    }
+                )
+                for tc in tool_calls:
+                    fn = tc.get("function") or {}
+                    t_name = str(fn.get("name") or "")
+                    raw_args = fn.get("arguments") or "{}"
+                    try:
+                        t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except Exception:
+                        t_args = {}
+                    called_tools.append(t_name)
+                    try:
+                        t_out = await self._dispatch_tool(t_name, t_args, staged_ids)
+                    except Exception as exc:
+                        logger.warning("Agent tool %s failed: %s", t_name, exc)
+                        t_out = {"error": str(exc)}
+                    msgs.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or f"call_{len(called_tools)}"),
+                            "name": t_name,
+                            "content": json.dumps(t_out),
+                        }
+                    )
+        return "I gathered the match details above — tell me which exact option you want to explore or stage!"
+
     async def chat(self, user_message: str) -> AgentReply:
-        if not self.settings.gemini_api_key:
-            return AgentReply(text="Gemini API key is not configured in `.env`, so chat agent is offline.")
+        if not self.settings.nvidia_api_key and not self.settings.gemini_api_key:
+            return AgentReply(text="Neither NVIDIA_API_KEY nor GEMINI_API_KEY is configured in `.env`.")
 
         staged_ids: list[int] = []
+        called_tools: list[str] = []
         # Append user turn to rolling history (keep last 10 user/model turns)
         self.history.append({"role": "user", "parts": [{"text": user_message.strip()}]})
         if len(self.history) > 20:
             self.history = self.history[-20:]
 
-        working_contents: list[dict[str, Any]] = list(self.history)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.settings.gemini_model}:generateContent"
+        # 1. Primary: NVIDIA NIM (fast, generous free tier, native OpenAI tool calling)
+        if self.settings.nvidia_api_key:
+            nv_reply = await self._chat_via_nvidia(user_message, staged_ids, called_tools)
+            if nv_reply:
+                self.history.append({"role": "model", "parts": [{"text": nv_reply}]})
+                logger.info("Agent DM handled via NVIDIA | tools=%s | staged=%s", called_tools, staged_ids)
+                return AgentReply(text=nv_reply, staged_pick_ids=staged_ids)
 
-        async with httpx.AsyncClient(timeout=25.0) as client:
+        if not self.settings.gemini_api_key:
+            return AgentReply(text="NVIDIA API was temporarily unavailable and no Gemini fallback key is set.", staged_pick_ids=staged_ids)
+
+        # 2. Automatic Fallback: Gemini (with 429 retry + gemini-2.5-flash fallback)
+        working_contents: list[dict[str, Any]] = list(self.history)
+        time_banner = self._build_time_banner()
+
+        async with httpx.AsyncClient(timeout=28.0) as client:
             for _step in range(5):
                 body: dict[str, Any] = {
-                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT + time_banner}]},
                     "contents": working_contents,
                     "tools": [{"function_declarations": TOOL_DECLARATIONS}],
                     "generationConfig": {"temperature": 0.2},
                 }
                 try:
-                    resp = await client.post(url, params={"key": self.settings.gemini_api_key}, json=body)
+                    resp = await post_gemini_with_fallback(
+                        client, self.settings.gemini_api_key, self.settings.gemini_model, body
+                    )
                 except Exception as exc:
                     return AgentReply(text=f"Agent connection error: {exc}", staged_pick_ids=staged_ids)
 
                 if resp.status_code != 200:
                     logger.warning("SportsAdminAgent Gemini HTTP %s: %s", resp.status_code, resp.text[:200])
                     return AgentReply(
-                        text=f"Agent request failed (HTTP {resp.status_code}). Try again in a moment.",
+                        text=f"Agent hit API rate limit (HTTP {resp.status_code}). Wait ~15 seconds and ask again.",
                         staged_pick_ids=staged_ids,
                     )
 
@@ -677,6 +907,7 @@ class SportsAdminAgent:
                 if not fn_calls:
                     reply_text = "\n".join(str(p.get("text") or "").strip() for p in parts if p.get("text")).strip()
                     self.history.append({"role": "model", "parts": [{"text": reply_text}]})
+                    logger.info("Agent DM handled via Gemini | tools=%s | staged=%s", called_tools, staged_ids)
                     return AgentReply(text=reply_text or "Done.", staged_pick_ids=staged_ids)
 
                 working_contents.append({"role": "model", "parts": parts})
@@ -684,6 +915,7 @@ class SportsAdminAgent:
                 for fc in fn_calls:
                     t_name = str(fc.get("name") or "")
                     t_args = fc.get("args") or {}
+                    called_tools.append(t_name)
                     try:
                         t_out = await self._dispatch_tool(t_name, t_args, staged_ids)
                     except Exception as exc:
@@ -699,6 +931,7 @@ class SportsAdminAgent:
                     )
                 working_contents.append({"role": "user", "parts": fn_responses})
 
+        logger.info("Agent DM max-steps | tools=%s | staged=%s", called_tools, staged_ids)
         return AgentReply(
             text="I gathered the match details above — tell me which option you want to explore or stage!",
             staged_pick_ids=staged_ids,

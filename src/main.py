@@ -31,6 +31,9 @@ def setup_logging(log_dir_path) -> None:
             logging.FileHandler(log_dir_path / "bot.log", encoding="utf-8"),
         ],
     )
+    # Prevent httpx from logging full URLs containing query-string API keys
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _parse_hhmm(hhmm: str) -> tuple[int, int]:

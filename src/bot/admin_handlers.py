@@ -125,11 +125,16 @@ def build_admin_router(
         singles, sporty_specials, double_pair, traps = evaluate_upcoming_slate(repo, settings_leagues := leagues, thresholds, horizon_hours=26)
         all_to_enrich = [*singles, *sporty_specials]
         news_verdicts = {}
-        if settings.gemini_api_key and (all_to_enrich or traps):
+        if (settings.nvidia_api_key or settings.gemini_api_key) and (all_to_enrich or traps):
             guard_batch = [*all_to_enrich, *traps[:5]]
             lg_notes = {c.match.league_id: knowledge_store.read_league_notes(c.match.league_id) for c in guard_batch}
             news_verdicts = await run_news_guard_batch(
-                guard_batch, api_key=settings.gemini_api_key, model=settings.gemini_model, league_notes_map=lg_notes
+                guard_batch,
+                api_key=settings.gemini_api_key,
+                model=settings.gemini_model,
+                league_notes_map=lg_notes,
+                nvidia_api_key=settings.nvidia_api_key,
+                nvidia_model=settings.nvidia_model,
             )
         if all_to_enrich and settings.gemini_api_key:
             await enrich_candidates_with_gemini(all_to_enrich, settings.gemini_api_key, settings.gemini_model)
@@ -425,7 +430,27 @@ def build_admin_router(
         if len(safe_txt) > 3900:
             safe_txt = safe_txt[:3900] + "\n..."
 
-        kb = build_single_pick_keyboard(reply.staged_pick_ids[-1]) if reply.staged_pick_ids else None
+        kb = None
+        if reply.staged_pick_ids:
+            staged_rec = repo.get_pick_by_id(reply.staged_pick_ids[-1])
+            if staged_rec:
+                try:
+                    tz = ZoneInfo(settings.bot_timezone)
+                except Exception:
+                    tz = ZoneInfo("UTC")
+                ko_local = staged_rec.kickoff_utc.astimezone(tz).strftime("%a %d %b %H:%M")
+                confirm_box = (
+                    "\n\n──────────────────────\n"
+                    f"📌 <b>READY TO POST (Verify Before Tapping):</b>\n"
+                    f"• Match: <b>{html.escape(staged_rec.home_team)} vs {html.escape(staged_rec.away_team)}</b>\n"
+                    f"• Kickoff: <b>{ko_local}</b> ({html.escape(settings.bot_timezone)})\n"
+                    f"• Pick: <b>{html.escape(staged_rec.market_label)} @ {staged_rec.odds_decimal:.2f}</b>"
+                )
+                safe_txt = (safe_txt[:3500] + confirm_box)
+                btn_lbl = f"{staged_rec.home_team} vs {staged_rec.away_team} @ {staged_rec.odds_decimal:.2f}"
+                kb = build_single_pick_keyboard(staged_rec.id, label_preview=btn_lbl)
+            else:
+                kb = build_single_pick_keyboard(reply.staged_pick_ids[-1])
         try:
             await thinking.edit_text(safe_txt, parse_mode="HTML", reply_markup=kb)
         except Exception:

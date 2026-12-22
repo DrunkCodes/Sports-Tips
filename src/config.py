@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     the_odds_api_key: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3-flash-preview"
+    nvidia_api_key: str = ""
+    nvidia_model: str = "qwen/qwen4-35b-a3b"
+    nvidia_fallback_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
     bot_timezone: str = "Africa/Lagos"
     daily_settle_cron: str = "07:00"

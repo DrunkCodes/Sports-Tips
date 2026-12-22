@@ -20,7 +20,7 @@ from src.ingest.pipeline import run_data_sync_pipeline
 async def run_dryrun() -> None:
     settings = get_settings()
     leagues = load_leagues_config()
-    thresholds = load_thresholds_config()
+    thresholds = load_thresholds_config(data_dir=settings.abs_database_path.parent)
     repo = Repository(settings.abs_database_path)
 
     print("=== 1. Running Multi-Sport Data & Odds Sync ===")

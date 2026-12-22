@@ -102,11 +102,25 @@ async def sync_espn_leagues(
     across Soccer (Tier-2 & Major), Mid-Major/Major Basketball, and NHL.
     """
     espn_leagues = [lg for lg in leagues if lg.enabled and lg.espn_slug]
+    if not espn_leagues:
+        return {"matches_upserted": 0, "odds_upserted": 0}
+
     now = datetime.now(timezone.utc)
     dates = [
         (now + timedelta(days=offset)).strftime("%Y%m%d")
         for offset in range(-days_back, days_ahead + 1)
     ]
+
+    # Fast-fail probe: many cloud VPS IPs get HTTP 403 from ESPN; avoid spamming 100+ dead requests
+    probe_lg = espn_leagues[0]
+    probe_url = f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_SPORT_MAP[probe_lg.sport]}/{probe_lg.espn_slug}/scoreboard"
+    try:
+        probe_resp = await client.get(probe_url, params={"dates": dates[-1], "limit": 5}, timeout=8.0)
+        if probe_resp.status_code == 403:
+            logger.info("ESPN API returned HTTP 403 from this IP — skipping ESPN sync cleanly.")
+            return {"matches_upserted": 0, "odds_upserted": 0}
+    except Exception:
+        return {"matches_upserted": 0, "odds_upserted": 0}
 
     matches_saved = 0
     odds_saved = 0

@@ -156,7 +156,12 @@ def format_candidate_preview(
     double_pair: tuple[CandidatePick, CandidatePick] | None,
     trap_warnings: list[CandidatePick],
     tz_name: str,
+    news_verdicts: dict[str, Any] | None = None,
 ) -> str:
+    nv_map = news_verdicts or {}
+
+    def _nv_key(c: CandidatePick) -> str:
+        return f"{c.match.match_key}:{c.market_code}:{c.selection}:{c.line}"
     if not candidates and not sporty_candidates and not double_pair:
         msg = (
             "🔍 <b>TODAY'S SCAN PREVIEW</b>\n\n"
@@ -209,11 +214,26 @@ def format_candidate_preview(
 
     if trap_warnings:
         w_lines = ["", "⚠️ <b>HELD BACK FOR MANUAL CHECK (Unusual Odds Gap):</b>"]
-        for w in trap_warnings[:3]:
+        seen_matches: set[str] = set()
+        shown = 0
+        for w in trap_warnings:
+            if w.match.match_key in seen_matches:
+                continue
+            seen_matches.add(w.match.match_key)
+            nv = nv_map.get(_nv_key(w))
+            news_txt = ""
+            if nv and getattr(nv, "note", ""):
+                news_txt = f"\n   📰 <i>{html.escape(nv.note)}</i>"
+                if getattr(nv, "safer_suggestion", ""):
+                    news_txt += f" → <i>Safer: {html.escape(nv.safer_suggestion)}</i>"
             w_lines.append(
                 f"• {html.escape(w.match.home_team)} vs {html.escape(w.match.away_team)}: "
-                f"{html.escape(w.market_label)} @ {w.odds_decimal:.2f} (check team news)"
+                f"{html.escape(w.market_label)} @ {w.odds_decimal:.2f} (check team news){news_txt}"
             )
+            shown += 1
+            if shown >= 5:
+                break
+        w_lines.append("<i>💬 Reply to me here to inspect safer lines or ask me to stage any match for the channel.</i>")
         msg += "\n" + "\n".join(w_lines)
 
     return msg

@@ -150,7 +150,8 @@ def build_league_standings(
         pts_to_po = min(0, pts - playoff_line_pts)
         pts_above_rel = pts - stats[ranked[min(n_teams - 1, rel_safe_idx + 1)]]["Pts"] if (lg.has_relegation and lg.relegation_spots > 0 and rel_safe_idx + 1 < n_teams) else 99
 
-        if median_played < 8:
+        is_long_closed_league = lg.id in ("nba", "nhl")
+        if median_played < (25 if is_long_closed_league else 8):
             zone = "EARLY_SEASON"
             mot = 0.20
         else:

@@ -76,9 +76,20 @@ def load_leagues_config(path: Path | None = None) -> list[LeagueConfig]:
     return leagues
 
 
-def load_thresholds_config(path: Path | None = None) -> dict[str, Any]:
+def load_thresholds_config(path: Path | None = None, data_dir: Path | None = None) -> dict[str, Any]:
     cfg_path = path or (ROOT_DIR / "config" / "thresholds.yaml")
-    return yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    base = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    ov_dir = data_dir or (ROOT_DIR / "data")
+    ov_path = ov_dir / "learned_overrides.yaml"
+    if ov_path.exists():
+        try:
+            from src.agent.overrides import deep_merge
+            ov = yaml.safe_load(ov_path.read_text(encoding="utf-8")) or {}
+            if isinstance(ov, dict) and isinstance(ov.get("thresholds"), dict):
+                base = deep_merge(base, ov["thresholds"])
+        except Exception:
+            pass
+    return base
 
 
 def get_settings() -> Settings:

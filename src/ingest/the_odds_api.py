@@ -73,14 +73,7 @@ async def sync_the_odds_api_budgeted(
         if not skey or (active_keys and skey not in active_keys):
             continue
 
-        # 1. Recent 3-day scores for SHL / Allsvenskan / Liiga / EuroLeague (costs 2 credits; only run for those 4)
-        if lg.id in ("swe_shl", "swe_allsvenskan", "fin_liiga", "euroleague_domestic"):
-            if repo.consume_odds_api_credit(daily_credit_cap):
-                # Consume 1 extra credit because daysFrom>0 costs 2 credits on The Odds API
-                repo.consume_odds_api_credit(daily_credit_cap + 1)
-                scores_saved += await _pull_odds_api_scores(client, repo, lg, skey, api_key)
-
-        # 2. Pre-match h2h + totals/spreads in a single EU region call (1–2 credits)
+        # Pre-match h2h + totals in a single EU region call (1–2 credits; scores come free from official feeds)
         if not repo.consume_odds_api_credit(daily_credit_cap):
             break
 

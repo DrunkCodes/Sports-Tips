@@ -1,0 +1,301 @@
+# League DNA & Season-Phase Intelligence Profiles
+# Each league inherits its sport default and overrides structural physics,
+# market permissions, referee/card culture, home-advantage intensity, and schedule length.
+
+defaults:
+  soccer:
+    season_games_per_team: 38
+    early_season_rounds: 6
+    run_in_rounds_remaining: 8
+    winter_congestion: false
+    home_advantage_mult: 1.00
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.00
+    standings_urgency_mult: 1.00
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Standard European soccer baseline."
+
+  hockey:
+    season_games_per_team: 56
+    early_season_rounds: 8
+    run_in_rounds_remaining: 10
+    winter_congestion: false
+    home_advantage_mult: 1.00
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.00
+    standings_urgency_mult: 1.00
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Standard professional ice hockey baseline."
+
+  basketball:
+    season_games_per_team: 40
+    early_season_rounds: 8
+    run_in_rounds_remaining: 8
+    winter_congestion: false
+    home_advantage_mult: 1.00
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.00
+    standings_urgency_mult: 1.00
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Standard professional basketball baseline."
+
+leagues:
+  # --- MAJOR SOCCER (Ultra-sharp main lines -> focus on structural derivatives & 1UP/2UP) ---
+  eng_epl:
+    season_games_per_team: 38
+    winter_congestion: true
+    home_advantage_mult: 0.96
+    tempo_mult: 1.04
+    card_strictness_mult: 0.98
+    fatigue_sensitivity_mult: 1.12
+    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    notes: "Ultra-sharp 1X2/Totals; high pace & wing corners; festive Dec/Jan congestion."
+
+  esp_laliga:
+    season_games_per_team: 38
+    home_advantage_mult: 1.04
+    tempo_mult: 0.96
+    card_strictness_mult: 1.08
+    standings_urgency_mult: 1.05
+    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    notes: "Strict referee card culture, slower tactical build-up, strong home-away splits."
+
+  ita_serie_a:
+    season_games_per_team: 38
+    home_advantage_mult: 1.03
+    tempo_mult: 0.97
+    card_strictness_mult: 1.06
+    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    notes: "Tactical structure, disciplined low-event halves, elevated tactical foul cards."
+
+  ger_bundesliga:
+    season_games_per_team: 34
+    home_advantage_mult: 1.01
+    tempo_mult: 1.06
+    card_strictness_mult: 0.94
+    block_under_locks: true
+    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    notes: "High-transition open football; avoid blind Under locks."
+
+  fra_ligue1:
+    season_games_per_team: 34
+    home_advantage_mult: 1.02
+    tempo_mult: 0.98
+    top_heavy_cliff: true
+    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    notes: "Physical midfield battles, PSG top-heavy cliff."
+
+  # --- TIER-2 & SECONDARY SOCCER (Primary 80% Engine) ---
+  eng_champ:
+    season_games_per_team: 46
+    winter_congestion: true
+    home_advantage_mult: 1.04
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.15
+    notes: "Grueling 46-game schedule with massive Boxing Day/winter fatigue & playoff chase."
+
+  eng_league1:
+    season_games_per_team: 46
+    winter_congestion: true
+    home_advantage_mult: 1.05
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.15
+    notes: "Thin squads, heavy winter travel & promotion/relegation urgency."
+
+  eng_league2:
+    season_games_per_team: 46
+    winter_congestion: true
+    home_advantage_mult: 1.05
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.15
+    notes: "High schedule density & extreme mirage-streak dispersion; strong shot-dominance signal."
+
+  ita_serie_b:
+    season_games_per_team: 38
+    home_advantage_mult: 1.05
+    tempo_mult: 0.94
+    card_strictness_mult: 1.08
+    standings_urgency_mult: 1.15
+    notes: "Classic low-scoring tactical league with heavy yellow-card intensity & tight 8-team playoff race."
+
+  esp_segunda:
+    season_games_per_team: 42
+    home_advantage_mult: 1.06
+    tempo_mult: 0.93
+    card_strictness_mult: 1.10
+    standings_urgency_mult: 1.15
+    notes: "Strongest home-field bias in Europe Tier-2; low-scoring locks and high card counts."
+
+  fra_ligue2:
+    season_games_per_team: 34
+    home_advantage_mult: 1.04
+    tempo_mult: 0.94
+    standings_urgency_mult: 1.12
+    notes: "Cautious 1st halves, strong Lock Under profile."
+
+  ger_bundesliga2:
+    season_games_per_team: 34
+    home_advantage_mult: 1.03
+    tempo_mult: 1.05
+    standings_urgency_mult: 1.12
+    notes: "Attacking, high-tempo Tier-2; strong Home Team O1.5 & 1UP early-payout setups."
+
+  ger_3liga:
+    season_games_per_team: 38
+    home_advantage_mult: 1.04
+    tempo_mult: 1.04
+    standings_urgency_mult: 1.10
+    notes: "Open transitions, strong home territorial pressure."
+
+  ned_eredivisie:
+    season_games_per_team: 34
+    home_advantage_mult: 1.03
+    tempo_mult: 1.08
+    card_strictness_mult: 0.92
+    top_heavy_cliff: true
+    block_under_locks: true
+    notes: "High-tempo, attack-first Dutch football; avoid Under 2.5 locks, favor Home Attack / 1UP / Corners."
+
+  bel_pro:
+    season_games_per_team: 30
+    home_advantage_mult: 1.03
+    tempo_mult: 1.03
+    standings_urgency_mult: 1.12
+    notes: "Compact 30-game regular season before Championship Playoffs -> early run-in urgency."
+
+  por_primeira:
+    season_games_per_team: 34
+    home_advantage_mult: 1.06
+    tempo_mult: 0.98
+    card_strictness_mult: 1.10
+    fatigue_sensitivity_mult: 1.12
+    top_heavy_cliff: true
+    notes: "Extreme Big-3 cliff (Benfica/Porto/Sporting), strict refs, high card volume, Europa hangovers."
+
+  tur_super:
+    season_games_per_team: 36
+    home_advantage_mult: 1.08
+    card_strictness_mult: 1.08
+    fatigue_sensitivity_mult: 1.12
+    top_heavy_cliff: true
+    notes: "Intense home stadiums, top-heavy title chase, volatile cards and European travel fatigue."
+
+  gre_super:
+    season_games_per_team: 26
+    home_advantage_mult: 1.08
+    tempo_mult: 0.95
+    card_strictness_mult: 1.10
+    top_heavy_cliff: true
+    notes: "Short 26-round regular season, fierce home atmospheres, tight low-scoring derbies & cards."
+
+  sco_prem:
+    season_games_per_team: 33
+    winter_congestion: true
+    home_advantage_mult: 1.05
+    top_heavy_cliff: true
+    notes: "Celtic/Rangers top-heavy cliff; split table after round 33 creates fierce top-6 bubble urgency."
+
+  sco_champ:
+    season_games_per_team: 36
+    winter_congestion: true
+    home_advantage_mult: 1.04
+    fatigue_sensitivity_mult: 1.12
+    notes: "Small 10-team league playing each opponent 4 times; tight promotion/relegation margins."
+
+  # --- ICE HOCKEY ---
+  ahl:
+    season_games_per_team: 72
+    early_season_rounds: 10
+    run_in_rounds_remaining: 14
+    home_advantage_mult: 1.04
+    fatigue_sensitivity_mult: 1.25
+    standings_urgency_mult: 1.05
+    notes: "Overnight bus 3-in-3 fatigue is the #1 structural edge; thin rosters & call-up volatility."
+
+  ger_del2:
+    season_games_per_team: 52
+    early_season_rounds: 8
+    run_in_rounds_remaining: 10
+    home_advantage_mult: 1.05
+    fatigue_sensitivity_mult: 1.20
+    standings_urgency_mult: 1.15
+    notes: "Fri-Sun weekend doubleheaders + Playdown survival terror."
+
+  ger_del:
+    season_games_per_team: 52
+    early_season_rounds: 8
+    run_in_rounds_remaining: 10
+    home_advantage_mult: 1.04
+    fatigue_sensitivity_mult: 1.12
+    standings_urgency_mult: 1.12
+    notes: "Strong home ice and clear top-6 / pre-playoff cutline battles."
+
+  swe_shl:
+    season_games_per_team: 52
+    early_season_rounds: 8
+    run_in_rounds_remaining: 10
+    home_advantage_mult: 1.05
+    tempo_mult: 0.96
+    fatigue_sensitivity_mult: 1.12
+    standings_urgency_mult: 1.15
+    notes: "Structured, defensive European hockey; strong home ice, sharp top-6 & playout cutlines."
+
+  swe_allsvenskan:
+    season_games_per_team: 52
+    early_season_rounds: 8
+    run_in_rounds_remaining: 10
+    home_advantage_mult: 1.06
+    fatigue_sensitivity_mult: 1.22
+    standings_urgency_mult: 1.18
+    notes: "Swedish Tier-2 bus hockey; long winter road trips, thin squads & intense promotion/playout pressure."
+
+  fin_liiga:
+    season_games_per_team: 60
+    early_season_rounds: 9
+    run_in_rounds_remaining: 12
+    home_advantage_mult: 1.04
+    tempo_mult: 0.95
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.12
+    notes: "Tactical 60-game Finnish schedule with frequent back-to-back Fri/Sat travel pairs and tight regulation games."
+
+  nhl:
+    season_games_per_team: 82
+    early_season_rounds: 25
+    run_in_rounds_remaining: 15
+    home_advantage_mult: 0.98
+    fatigue_sensitivity_mult: 1.12
+    standings_urgency_mult: 0.65
+    notes: "Ultra-sharp 82-game market; focus on B2B rest cliffs rather than raw standings."
+
+  # --- BASKETBALL ---
+  euroleague_domestic:
+    season_games_per_team: 34
+    early_season_rounds: 7
+    run_in_rounds_remaining: 8
+    home_advantage_mult: 1.10
+    tempo_mult: 0.96
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.18
+    notes: "40-minute tactical chess, ferocious home arenas (Belgrade/Athens/Istanbul), Tue/Thu double-round fatigue."
+
+  nba:
+    season_games_per_team: 82
+    early_season_rounds: 25
+    run_in_rounds_remaining: 15
+    home_advantage_mult: 0.94
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 0.45
+    notes: "82-game star-driven league; prioritize Q1/1H period splits and B2B road fatigue, dampen early-season standings."

@@ -80,6 +80,13 @@ def grade_pick_against_match(pick: PublishedPick, match: MatchRecord) -> tuple[s
             return win() if sel == "under" else loss()
         return push()
 
+    elif mcode == "team_total_away":
+        if as_ > line:
+            return win() if sel == "over" else loss()
+        if as_ < line:
+            return win() if sel == "under" else loss()
+        return push()
+
     elif mcode == "btts":
         both_scored = (hs > 0 and as_ > 0)
         if sel == "yes":
@@ -94,13 +101,14 @@ def grade_pick_against_match(pick: PublishedPick, match: MatchRecord) -> tuple[s
             return win() if sel == "under" else loss()
         return push()
 
-    elif mcode == "corners_home":
-        if match.home_corners is None:
+    elif mcode in ("corners_home", "corners_away"):
+        side_cor = match.home_corners if mcode == "corners_home" else match.away_corners
+        if side_cor is None:
             return None
-        hc = float(match.home_corners)
-        if hc > line:
+        sc_f = float(side_cor)
+        if sc_f > line:
             return win() if sel == "over" else loss()
-        if hc < line:
+        if sc_f < line:
             return win() if sel == "under" else loss()
         return push()
 

@@ -11,6 +11,7 @@ from src.engine.context_nuances import (
     RecentProcessProfile,
     TeamStanding,
 )
+from src.engine.league_intelligence import LeagueDNA, SeasonPhaseContext
 from src.engine.logistics import TeamLogistics
 from src.engine.regimes import LeaguePriors, TeamRegimeProfile
 
@@ -114,6 +115,8 @@ def simulate_soccer_probabilities(
     home_proc: RecentProcessProfile | None = None,
     away_proc: RecentProcessProfile | None = None,
     ko_ctx: KnockoutContext | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
 ) -> dict[str, Any]:
     base_h = max(0.3, priors.home_scored_avg)
     base_a = max(0.3, priors.away_scored_avg)
@@ -121,8 +124,18 @@ def simulate_soccer_probabilities(
     lam_h = (home_prof.scored_shrunk * away_prof.conceded_shrunk) / base_h
     lam_a = (away_prof.scored_shrunk * home_prof.conceded_shrunk) / base_a
 
+    # League DNA structural multipliers (home-field bias & league tempo)
+    if league_dna is not None:
+        h_adv = max(0.90, min(1.12, league_dna.home_advantage_mult))
+        tempo = max(0.90, min(1.12, league_dna.tempo_mult))
+        lam_h *= h_adv * tempo
+        lam_a *= (2.0 - h_adv) * tempo
+
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.0)
+    urg_scale = season_ctx.urgency_scale if season_ctx else (league_dna.standings_urgency_mult if league_dna else 1.0)
+
     # 1. Logistics & Thin-Squad Late Collapse adjustments
-    fatigue_delta = away_log.fatigue_index - home_log.fatigue_index
+    fatigue_delta = (away_log.fatigue_index - home_log.fatigue_index) * fat_scale
     if fatigue_delta > 0.10:
         collapse_mult = 1.0 + min(0.18, fatigue_delta * 0.25 + max(0.0, away_prof.late_collapse_index - 1.2) * 0.10)
         lam_h *= collapse_mult
@@ -155,9 +168,9 @@ def simulate_soccer_probabilities(
             lam_a *= max(0.86, 1.0 - away_proc.last_match_tax * 0.22)
             lam_h *= 1.0 + away_proc.last_match_tax * 0.12
 
-    # 3. Table Psychology & Playoff/Survival Motivation Asymmetry
+    # 3. Table Psychology & Playoff/Survival Motivation Asymmetry (scaled by League DNA & Season Phase)
     if home_st and away_st:
-        mot_gap = home_st.motivation_score - away_st.motivation_score
+        mot_gap = (home_st.motivation_score - away_st.motivation_score) * urg_scale
         if abs(mot_gap) >= 0.35:
             lam_h *= max(0.86, min(1.15, 1.0 + mot_gap * 0.08))
             lam_a *= max(0.86, min(1.15, 1.0 - mot_gap * 0.08))
@@ -242,9 +255,13 @@ def simulate_soccer_probabilities(
     def prob_corners_total_under(line: float) -> float:
         return float(cor_tot_pmf[cor_idx < line].sum())
 
-    # Expected Bookings / Cards (Yellow=1, Red=2) adjusted by team discipline psychology, siege frustration & stakes
+    # Expected Bookings / Cards (Yellow=1, Red=2) adjusted by team discipline psychology, siege frustration, ref strictness & stakes
     exp_cards_h = (home_prof.cards_for_shrunk * away_prof.cards_against_shrunk) / max(1.0, priors.home_cards_avg)
     exp_cards_a = (away_prof.cards_for_shrunk * home_prof.cards_against_shrunk) / max(1.0, priors.away_cards_avg)
+    if league_dna is not None:
+        c_mult = max(0.88, min(1.14, league_dna.card_strictness_mult))
+        exp_cards_h *= c_mult
+        exp_cards_a *= c_mult
     if away_log.fatigue_index >= 0.30:
         exp_cards_a *= 1.09
     if home_log.fatigue_index >= 0.30:
@@ -338,6 +355,8 @@ def simulate_hockey_probabilities(
     home_proc: RecentProcessProfile | None = None,
     away_proc: RecentProcessProfile | None = None,
     ko_ctx: KnockoutContext | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
 ) -> dict[str, Any]:
     base_h = max(1.5, priors.home_scored_avg)
     base_a = max(1.5, priors.away_scored_avg)
@@ -345,7 +364,15 @@ def simulate_hockey_probabilities(
     lam_h = (home_prof.scored_shrunk * away_prof.conceded_shrunk) / base_h
     lam_a = (away_prof.scored_shrunk * home_prof.conceded_shrunk) / base_a
 
-    fatigue_delta = away_log.fatigue_index - home_log.fatigue_index
+    if league_dna is not None:
+        h_adv = max(0.92, min(1.10, league_dna.home_advantage_mult))
+        lam_h *= h_adv
+        lam_a *= (2.0 - h_adv)
+
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.0)
+    urg_scale = season_ctx.urgency_scale if season_ctx else (league_dna.standings_urgency_mult if league_dna else 1.0)
+
+    fatigue_delta = (away_log.fatigue_index - home_log.fatigue_index) * fat_scale
     if away_log.is_3_in_3_bus and not home_log.is_back_to_back:
         lam_h *= 1.16
         lam_a *= 0.87
@@ -376,7 +403,7 @@ def simulate_hockey_probabilities(
     # Playoff / Pre-Playoff / Playdown urgency & "3rd-Period 1-Point Pact"
     bubble_pact = False
     if home_st and away_st:
-        mot_gap = home_st.motivation_score - away_st.motivation_score
+        mot_gap = (home_st.motivation_score - away_st.motivation_score) * urg_scale
         if abs(mot_gap) >= 0.35:
             lam_h *= max(0.88, min(1.14, 1.0 + mot_gap * 0.07))
             lam_a *= max(0.88, min(1.14, 1.0 - mot_gap * 0.07))
@@ -414,7 +441,7 @@ def simulate_hockey_probabilities(
         "lam_away": round(lam_a, 2),
         "p_home_1x2": p_reg_home,
         "p_draw_1x2": p_reg_draw,
-        "p_away_1x2": p_away_win if False else p_reg_away,
+        "p_away_1x2": p_reg_away,
         "p_home_dnb": p_ml_home,
         "p_away_dnb": p_ml_away,
         "prob_total_over": prob_total_over,
@@ -433,16 +460,28 @@ def simulate_basketball_probabilities(
     home_proc: RecentProcessProfile | None = None,
     away_proc: RecentProcessProfile | None = None,
     ko_ctx: KnockoutContext | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
 ) -> dict[str, Any]:
-    mu_h = home_prof.scored_shrunk + (away_prof.conceded_shrunk - priors.home_scored_avg) * 0.55
-    mu_a = away_prof.scored_shrunk + (home_prof.conceded_shrunk - priors.away_scored_avg) * 0.55
+    base_mu_h = home_prof.scored_shrunk + (away_prof.conceded_shrunk - priors.home_scored_avg) * 0.55
+    base_mu_a = away_prof.scored_shrunk + (home_prof.conceded_shrunk - priors.away_scored_avg) * 0.55
+    if league_dna is not None:
+        # League home-court intensity (e.g. ferocious EuroLeague arenas vs neutral NBA regular season)
+        hc_shift = (league_dna.home_advantage_mult - 1.0) * 18.0
+        base_mu_h += hc_shift * 0.5
+        base_mu_a -= hc_shift * 0.5
+    mu_h = base_mu_h
+    mu_a = base_mu_a
+
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.0)
+    urg_scale = season_ctx.urgency_scale if season_ctx else (league_dna.standings_urgency_mult if league_dna else 1.0)
 
     if away_log.fatigue_index > 0.20:
-        mu_a -= away_log.fatigue_index * 5.2
-        mu_h += away_log.fatigue_index * 1.6
+        mu_a -= away_log.fatigue_index * 4.2 * min(1.25, fat_scale)
+        mu_h += away_log.fatigue_index * 1.2 * min(1.25, fat_scale)
     if home_log.fatigue_index > 0.20:
-        mu_h -= home_log.fatigue_index * 4.2
-        mu_a += home_log.fatigue_index * 1.4
+        mu_h -= home_log.fatigue_index * 3.5 * min(1.25, fat_scale)
+        mu_a += home_log.fatigue_index * 1.0 * min(1.25, fat_scale)
 
     if away_prof.hot_shooting_z >= 1.25:
         mu_a -= min(3.2, away_prof.hot_shooting_z * 1.35)
@@ -453,19 +492,19 @@ def simulate_basketball_probabilities(
     if home_proc and away_proc:
         proc_gap = home_proc.process_dominance - away_proc.process_dominance
         form_gap = home_proc.opp_adj_form - away_proc.opp_adj_form
-        shift = proc_gap * 2.2 + form_gap * 1.8
+        shift = proc_gap * 1.8 + form_gap * 1.5
         mu_h += shift * 0.5
         mu_a -= shift * 0.5
         if home_proc.last_match_tax > 0:
-            mu_h -= home_proc.last_match_tax * 4.0
+            mu_h -= home_proc.last_match_tax * 3.5
         if away_proc.last_match_tax > 0:
-            mu_a -= away_proc.last_match_tax * 4.0
+            mu_a -= away_proc.last_match_tax * 3.5
 
     if home_st and away_st:
-        mot_gap = home_st.motivation_score - away_st.motivation_score
+        mot_gap = (home_st.motivation_score - away_st.motivation_score) * urg_scale
         if abs(mot_gap) >= 0.35:
-            mu_h += mot_gap * 1.9
-            mu_a -= mot_gap * 1.4
+            mu_h += mot_gap * 1.4
+            mu_a -= mot_gap * 1.0
 
     max_lock = max(home_prof.lock_index, away_prof.lock_index)
     if max_lock >= 0.62:
@@ -476,6 +515,14 @@ def simulate_basketball_probabilities(
     if ko_ctx and ko_ctx.is_knockout and not ko_ctx.must_chase_deficit:
         mu_h -= 1.8
         mu_a -= 1.8
+
+    # Guardrail: prevent overlapping fatigue/process/motivation modifiers from over-stacking margin
+    base_margin = base_mu_h - base_mu_a
+    raw_margin_shift = (mu_h - mu_a) - base_margin
+    if abs(raw_margin_shift) > 6.5:
+        excess = raw_margin_shift - (6.5 if raw_margin_shift > 0 else -6.5)
+        mu_h -= excess * 0.5
+        mu_a += excess * 0.5
 
     exp_margin = mu_h - mu_a
     exp_total = mu_h + mu_a

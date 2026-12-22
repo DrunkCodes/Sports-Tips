@@ -13,8 +13,10 @@ scoring:
   min_catalyst_score: 15            # Pillar 2 floor (out of 35) — blocks weak-catalyst "fake value" traps!
   min_value_score: 12               # Pillar 3 floor (out of 30)
   min_ev_percent: 4.0               # Minimum +4.0% Expected Value over de-vigged market probability
-  extreme_divergence_ev_cap: 28.0   # >28% EV flags potential unannounced suspension/rotation trap -> DM alert
-  min_playable_odds: 1.52           # Minimum decimal odds for standalone Singles
+  extreme_divergence_ev_cap: 28.0   # >28% EV on main lines flags potential injury/rotation trap -> DM alert
+  derivative_divergence_ev_cap: 38.0 # Corners & Cards have softer pricing; allow up to 38% EV before manual check
+  min_playable_odds: 1.30           # Minimum decimal odds for standalone Singles (1X, DNB, Goals, ML, 1UP/2UP)
+  min_derivative_odds: 1.42         # Corners & Cards floor: avoids Kambi-only extreme alt lines (e.g. U12.5) missing on most bookies
   max_playable_odds: 2.35           # Maximum decimal odds for standalone Singles (keeps hit rate high & smooth)
 
   weights:
@@ -57,7 +59,7 @@ safety_double:
   min_leg_trust_score: 76
   min_leg_fair_prob: 0.71           # >= 71% true win probability per leg
   min_leg_ev_percent: 3.0
-  min_leg_odds: 1.35
+  min_leg_odds: 1.30
   max_leg_odds: 1.60
   min_combined_odds: 1.85
   max_combined_odds: 2.40

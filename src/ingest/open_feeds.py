@@ -566,3 +566,184 @@ async def sync_ahl_hockeytech(
         upserted += 1
 
     return upserted
+
+
+async def sync_liiga_api(
+    client: httpx.AsyncClient,
+    repo: Repository,
+    leagues: list[LeagueConfig],
+) -> int:
+    """
+    Sync Finland Liiga full regular-season schedule, scores, exact P1/P2/P3 period splits,
+    and OT/SO flags directly from the official public `liiga.fi/api/v2/games` JSON API.
+    """
+    liiga_cfg = next((lg for lg in leagues if lg.enabled and lg.id == "fin_liiga"), None)
+    if not liiga_cfg:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    # Liiga labels season by ending year (e.g. 2026-27 season -> season=2027)
+    end_year = (now.year + 1) if now.month >= 7 else now.year
+    url = f"https://liiga.fi/api/v2/games?tournament=runkosarja&season={end_year}"
+    try:
+        resp = await client.get(url, timeout=22.0)
+        resp.raise_for_status()
+        games: list[dict[str, Any]] = resp.json() or []
+    except Exception as exc:
+        logger.warning("Liiga API sync warning: %s", exc)
+        return 0
+
+    upserted = 0
+    for g in games:
+        ht = g.get("homeTeam") or {}
+        at = g.get("awayTeam") or {}
+        home = str(ht.get("teamName") or "").strip()
+        away = str(at.get("teamName") or "").strip()
+        start_str = str(g.get("start") or "").strip()
+        if not home or not away or not start_str:
+            continue
+
+        try:
+            kickoff = datetime.fromisoformat(start_str.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            continue
+
+        ended = bool(g.get("ended"))
+        h_sc = int(ht["goals"]) if ended and ht.get("goals") is not None else None
+        a_sc = int(at["goals"]) if ended and at.get("goals") is not None else None
+        fin_type = str(g.get("finishedType") or "").upper()
+        went_ot = ended and fin_type not in ("", "ENDED_DURING_REGULAR_GAME_TIME")
+
+        p_map: dict[int, tuple[int, int]] = {}
+        for p in g.get("periods") or []:
+            idx = p.get("index")
+            if idx in (1, 2, 3) and p.get("homeTeamGoals") is not None and p.get("awayTeamGoals") is not None:
+                p_map[int(idx)] = (int(p["homeTeamGoals"]), int(p["awayTeamGoals"]))
+
+        hp1, ap1 = p_map.get(1, (None, None))
+        hp2, ap2 = p_map.get(2, (None, None))
+        hp3, ap3 = p_map.get(3, (None, None))
+
+        rink = g.get("iceRink") if isinstance(g.get("iceRink"), dict) else {}
+        repo.upsert_match(
+            {
+                "sport": "hockey",
+                "league_id": liiga_cfg.id,
+                "league_name": liiga_cfg.name,
+                "tier": liiga_cfg.tier,
+                "kickoff_utc": kickoff,
+                "status": "completed" if (ended and h_sc is not None) else "scheduled",
+                "home_team": home,
+                "away_team": away,
+                "venue_name": rink.get("name"),
+                "venue_city": rink.get("city"),
+                "venue_lat": float(rink["latitude"]) if rink.get("latitude") is not None else None,
+                "venue_lon": float(rink["longitude"]) if rink.get("longitude") is not None else None,
+                "home_score": h_sc,
+                "away_score": a_sc,
+                "went_overtime": went_ot,
+                "home_p1": hp1,
+                "away_p1": ap1,
+                "home_p2": hp2,
+                "away_p2": ap2,
+                "home_p3": hp3,
+                "away_p3": ap3,
+                "source": "liiga_api_v2",
+            }
+        )
+        upserted += 1
+
+    return upserted
+
+
+SHL_SERIES_MAP: dict[str, tuple[str, str]] = {
+    # league_id: (seriesUuid, regular_season_gameTypeUuid)
+    "swe_shl": ("qQ9-bb0bzEWUk", "qQ9-af37Ti40B"),
+    "swe_allsvenskan": ("qQ9-594cW8OWD", "qQ9-af37Ti40B"),
+}
+
+
+async def sync_shl_and_allsvenskan_api(
+    client: httpx.AsyncClient,
+    repo: Repository,
+    leagues: list[LeagueConfig],
+) -> int:
+    """
+    Sync Sweden SHL and HockeyAllsvenskan full regular-season schedules, scores, and OT/SO flags
+    directly from the official `shl.se/api/sports-v2/game-schedule` JSON API (dynamically discovering
+    the current seasonUuid from shl.se/spelschema).
+    """
+    import re
+
+    targets = [lg for lg in leagues if lg.enabled and lg.id in SHL_SERIES_MAP]
+    if not targets:
+        return 0
+
+    season_uuid = "ndcf81nlb3"
+    try:
+        page = await client.get("https://www.shl.se/spelschema", timeout=15.0)
+        if page.status_code == 200:
+            m = re.search(r'seasonUuid["\':=\s]+([A-Za-z0-9_\-]+)', page.text)
+            if m:
+                season_uuid = m.group(1)
+    except Exception as exc:
+        logger.warning("SHL season discovery fallback (%s): %s", season_uuid, exc)
+
+    upserted = 0
+    for lg in targets:
+        series_uuid, gtype_uuid = SHL_SERIES_MAP[lg.id]
+        url = (
+            "https://www.shl.se/api/sports-v2/game-schedule"
+            f"?seasonUuid={season_uuid}&seriesUuid={series_uuid}&gameTypeUuid={gtype_uuid}&gamePlace=all&played=all"
+        )
+        try:
+            resp = await client.get(url, timeout=20.0)
+            resp.raise_for_status()
+            games: list[dict[str, Any]] = (resp.json() or {}).get("gameInfo") or []
+        except Exception as exc:
+            logger.warning("SHL/Allsvenskan sync warning (%s): %s", lg.id, exc)
+            continue
+
+        for g in games:
+            ht = g.get("homeTeamInfo") or {}
+            at = g.get("awayTeamInfo") or {}
+            h_names = ht.get("names") or {}
+            a_names = at.get("names") or {}
+            home = str(h_names.get("long") or h_names.get("short") or "").strip()
+            away = str(a_names.get("long") or a_names.get("short") or "").strip()
+            start_str = str(g.get("rawStartDateTime") or "").strip()
+            if not home or not away or not start_str:
+                continue
+
+            try:
+                kickoff = datetime.fromisoformat(start_str.replace("Z", "+00:00")).astimezone(timezone.utc)
+            except ValueError:
+                continue
+
+            state = str(g.get("state") or "").lower()
+            is_final = state in ("post-game", "finished", "final")
+            h_raw, a_raw = ht.get("score"), at.get("score")
+            h_sc = int(h_raw) if (is_final and isinstance(h_raw, (int, float))) else None
+            a_sc = int(a_raw) if (is_final and isinstance(a_raw, (int, float))) else None
+            went_ot = is_final and (bool(g.get("overtime")) or bool(g.get("shootout")))
+
+            repo.upsert_match(
+                {
+                    "sport": "hockey",
+                    "league_id": lg.id,
+                    "league_name": lg.name,
+                    "tier": lg.tier,
+                    "kickoff_utc": kickoff,
+                    "status": "completed" if (is_final and h_sc is not None) else "scheduled",
+                    "home_team": home,
+                    "away_team": away,
+                    "venue_name": (g.get("venueInfo") or {}).get("name"),
+                    "home_score": h_sc,
+                    "away_score": a_sc,
+                    "went_overtime": went_ot,
+                    "source": "shl_sports_v2",
+                }
+            )
+            upserted += 1
+
+    return upserted

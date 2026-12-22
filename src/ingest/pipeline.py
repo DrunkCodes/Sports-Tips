@@ -14,9 +14,11 @@ from src.ingest.kambi_odds import sync_kambi_odds
 from src.ingest.open_feeds import (
     sync_ahl_hockeytech,
     sync_eurobasketball_incrowd,
+    sync_liiga_api,
     sync_nba_actionnetwork,
     sync_nhl_web_api,
     sync_openligadb,
+    sync_shl_and_allsvenskan_api,
 )
 from src.ingest.sportybet_ng import sync_sportybet_ng_early_payout_odds
 from src.ingest.the_odds_api import sync_the_odds_api_budgeted
@@ -64,6 +66,12 @@ async def run_data_sync_pipeline(
 
         ahl_cnt = await sync_ahl_hockeytech(client, repo, active_leagues)
         summary["ahl_matches"] = ahl_cnt
+
+        liiga_cnt = await sync_liiga_api(client, repo, active_leagues)
+        summary["liiga_matches"] = liiga_cnt
+
+        shl_cnt = await sync_shl_and_allsvenskan_api(client, repo, active_leagues)
+        summary["shl_allsvenskan_matches"] = shl_cnt
 
         eb_cnt = await sync_eurobasketball_incrowd(client, repo, active_leagues)
         summary["eurobasketball_matches"] = eb_cnt

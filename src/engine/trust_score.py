@@ -18,6 +18,12 @@ from src.engine.context_nuances import (
     detect_knockout_context,
 )
 from src.engine.entropy import consistency_pillar_score
+from src.engine.league_intelligence import (
+    LeagueDNA,
+    SeasonPhaseContext,
+    compute_season_phase,
+    load_league_profiles,
+)
 from src.engine.logistics import TeamLogistics, compute_team_logistics
 from src.engine.probability import (
     simulate_basketball_probabilities,
@@ -36,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 HIGH_URGENCY_ZONES = {"TITLE_PROMO_CHASE", "PLAYOFF_BUBBLE_CHASE", "SURVIVAL_FIGHT"}
 LOW_URGENCY_ZONES = {"DEAD_ZONE", "ELIMINATED_APATHY"}
+DERIVATIVE_MARKETS = {"corners_home", "corners_total", "cards_total", "cards_home", "cards_away"}
 
 
 @dataclass
@@ -383,13 +390,16 @@ def evaluate_upcoming_slate(
     min_v_floor = int(sc_cfg.get("min_value_score", 12))
     min_ev = float(sc_cfg.get("min_ev_percent", 4.0))
     trap_ev_cap = float(sc_cfg.get("extreme_divergence_ev_cap", 28.0))
-    min_odds = float(sc_cfg.get("min_playable_odds", 1.52))
+    deriv_trap_ev_cap = float(sc_cfg.get("derivative_divergence_ev_cap", 38.0))
+    min_odds = float(sc_cfg.get("min_playable_odds", 1.30))
+    min_deriv_odds = float(sc_cfg.get("min_derivative_odds", 1.42))
     max_odds = float(sc_cfg.get("max_playable_odds", 2.35))
 
     league_map = {lg.id: lg for lg in leagues}
+    league_profiles = load_league_profiles(leagues, data_dir=repo.db_path.parent)
     history_cache: dict[
         str,
-        tuple[list[MatchRecord], LeaguePriors, dict[str, tuple[float, int]], dict[str, TeamStanding]],
+        tuple[list[MatchRecord], LeaguePriors, dict[str, tuple[float, int]], dict[str, TeamStanding], LeagueDNA, SeasonPhaseContext],
     ] = {}
 
     single_candidates: list[CandidatePick] = []
@@ -411,11 +421,14 @@ def evaluate_upcoming_slate(
             priors = build_league_priors(match.sport, comp_matches)
             tiers = compute_team_tiers(comp_matches)
             standings = build_league_standings(lg, comp_matches)
-            history_cache[match.league_id] = (comp_matches, priors, tiers, standings)
+            dna = league_profiles.get(match.league_id) or LeagueDNA(league_id=match.league_id, sport=match.sport)
+            season_ctx = compute_season_phase(dna, comp_matches, now, base_shrinkage_k=shrink_k)
+            history_cache[match.league_id] = (comp_matches, priors, tiers, standings, dna, season_ctx)
 
-        comp_matches, priors, tiers, standings = history_cache[match.league_id]
-        home_prof = profile_team_in_regime(match.home_canonical, True, priors, comp_matches, tiers, shrink_k)
-        away_prof = profile_team_in_regime(match.away_canonical, False, priors, comp_matches, tiers, shrink_k)
+        comp_matches, priors, tiers, standings, dna, season_ctx = history_cache[match.league_id]
+        eff_k = season_ctx.effective_shrinkage_k
+        home_prof = profile_team_in_regime(match.home_canonical, True, priors, comp_matches, tiers, eff_k)
+        away_prof = profile_team_in_regime(match.away_canonical, False, priors, comp_matches, tiers, eff_k)
 
         if home_prof.total_games < min_games or away_prof.total_games < min_games:
             continue
@@ -433,11 +446,13 @@ def evaluate_upcoming_slate(
             match, lg, priors, home_prof, away_prof, home_log, away_log,
             home_st, away_st, home_proc, away_proc, ko_ctx,
             odds_rows, thresholds,
+            league_dna=dna, season_ctx=season_ctx,
         )
 
         best_single: CandidatePick | None = None
         best_sporty: CandidatePick | None = None
         best_double_leg: CandidatePick | None = None
+        best_trap: CandidatePick | None = None
 
         for cand in match_picks:
             # Enforce Independent Pillar Floors ("No Catalyst = Fake Value")
@@ -448,9 +463,15 @@ def evaluate_upcoming_slate(
             ):
                 continue
 
-            if cand.ev_percent > trap_ev_cap and cand.trust_score >= min_trust:
+            active_trap_cap = deriv_trap_ev_cap if cand.market_code in DERIVATIVE_MARKETS else trap_ev_cap
+            if cand.ev_percent > active_trap_cap and cand.trust_score >= min_trust:
                 cand.is_trap_flagged = True
-                trap_warnings.append(cand)
+                # Keep at most 1 held-back alert per match (highest Trust Score, tie-break closest EV to playable range)
+                if (
+                    not best_trap
+                    or (cand.trust_score, -cand.ev_percent) > (best_trap.trust_score, -best_trap.ev_percent)
+                ):
+                    best_trap = cand
                 continue
 
             # Dedicated SportyBet 1UP / 2UP Bucket
@@ -465,12 +486,13 @@ def evaluate_upcoming_slate(
                         best_sporty = cand
                 continue
 
+            active_min_odds = min_deriv_odds if cand.market_code in DERIVATIVE_MARKETS else min_odds
             if (
                 dbl_cfg.get("enabled", True)
                 and cand.trust_score >= int(dbl_cfg.get("min_leg_trust_score", 76))
                 and cand.fair_prob >= float(dbl_cfg.get("min_leg_fair_prob", 0.71))
                 and cand.ev_percent >= float(dbl_cfg.get("min_leg_ev_percent", 3.0))
-                and float(dbl_cfg.get("min_leg_odds", 1.35)) <= cand.odds_decimal <= float(dbl_cfg.get("max_leg_odds", 1.60))
+                and max(float(dbl_cfg.get("min_leg_odds", 1.30)), active_min_odds) <= cand.odds_decimal <= float(dbl_cfg.get("max_leg_odds", 1.60))
             ):
                 if not best_double_leg or cand.trust_score > best_double_leg.trust_score:
                     best_double_leg = cand
@@ -478,7 +500,7 @@ def evaluate_upcoming_slate(
             if (
                 cand.trust_score >= min_trust
                 and cand.ev_percent >= min_ev
-                and min_odds <= cand.odds_decimal <= max_odds
+                and active_min_odds <= cand.odds_decimal <= max_odds
             ):
                 if not best_single or cand.trust_score > best_single.trust_score:
                     best_single = cand
@@ -489,6 +511,9 @@ def evaluate_upcoming_slate(
             sportybet_candidates.append(best_sporty)
         if best_double_leg:
             double_leg_pool.append(best_double_leg)
+        # Only raise a manual-check trap alert if this match didn't already yield a clean qualifying pick
+        if best_trap and not best_single and not best_sporty:
+            trap_warnings.append(best_trap)
 
     non_major = [c for c in single_candidates if c.match.tier == "non_major"]
     major = [c for c in single_candidates if c.match.tier == "major"]
@@ -517,6 +542,7 @@ def evaluate_upcoming_slate(
     selected_sporty = _apply_progressive_ladder(non_overlapping_sb, sb_ladder)
 
     double_pair = _build_safety_double(double_leg_pool, dbl_cfg)
+    trap_warnings.sort(key=lambda c: (c.trust_score, -c.ev_percent), reverse=True)
     return (selected, selected_sporty, double_pair, trap_warnings)
 
 
@@ -571,8 +597,12 @@ def _score_match_markets(
     ko_ctx: KnockoutContext,
     odds_rows: list[OddsSnapshot],
     thresholds: dict[str, Any],
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
 ) -> list[CandidatePick]:
     out: list[CandidatePick] = []
+
+    min_odds_floor = min(1.30, float((thresholds.get("scoring") or {}).get("min_playable_odds", 1.30)))
 
     def add_if_viable(
         label: str,
@@ -584,7 +614,11 @@ def _score_match_markets(
         regime_hit_rate: float,
         archetype: str,
     ) -> None:
-        if fair_p <= 0.43 or fair_p >= 0.94 or snap.odds_decimal < 1.33:
+        if fair_p <= 0.43 or fair_p >= 0.94 or snap.odds_decimal < min_odds_floor:
+            return
+
+        # Enforce League DNA market permissions (e.g. Big-5 derivatives-only, block blind Under locks in high-tempo leagues)
+        if league_dna is not None and not league_dna.is_market_permitted(mcode, archetype):
             return
 
         # Hard Psychological, Table-Urgency, Mirage-Streak & Knockout Two-Leg Vetoes
@@ -611,10 +645,11 @@ def _score_match_markets(
             home_st, away_st, home_proc, away_proc, ko_ctx,
         )
         v_pts = _value_pillar_points(ev_pct, prob_gap)
-        trust = c_pts + s_pts + v_pts
+        season_adj = season_ctx.trust_adjustment if season_ctx else 0
+        trust = max(0, min(100, c_pts + s_pts + v_pts + season_adj))
 
         units, t_label = _assign_staking_tier(trust, thresholds)
-        min_play = round(max(1.32, (1.025 / fair_p)), 2)
+        min_play = round(max(1.25, (1.025 / fair_p)), 2)
 
         reasons = [
             *cat_notes[:1],
@@ -649,6 +684,7 @@ def _score_match_markets(
         sim = simulate_soccer_probabilities(
             priors, home_prof, away_prof, home_log, away_log,
             home_st, away_st, home_proc, away_proc, ko_ctx,
+            league_dna=league_dna, season_ctx=season_ctx,
         )
         for snap in odds_rows:
             if lg.tier == "non_major":
@@ -789,6 +825,7 @@ def _score_match_markets(
         sim = simulate_hockey_probabilities(
             priors, home_prof, away_prof, home_log, away_log,
             home_st, away_st, home_proc, away_proc, ko_ctx,
+            league_dna=league_dna, season_ctx=season_ctx,
         )
         for snap in odds_rows:
             if snap.market_code == "1x2" and snap.selection == "home":
@@ -828,6 +865,7 @@ def _score_match_markets(
         sim = simulate_basketball_probabilities(
             priors, home_prof, away_prof, home_log, away_log,
             home_st, away_st, home_proc, away_proc, ko_ctx,
+            league_dna=league_dna, season_ctx=season_ctx,
         )
         for snap in odds_rows:
             has_rest_or_mot_edge = (

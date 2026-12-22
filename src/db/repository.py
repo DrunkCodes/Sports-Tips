@@ -91,11 +91,19 @@ class Repository:
                     pass
 
         p_cols = {row[1] for row in cur.execute("PRAGMA table_info(published_picks);").fetchall()}
-        if "is_sportybet_special" not in p_cols:
-            try:
-                cur.execute("ALTER TABLE published_picks ADD COLUMN is_sportybet_special BOOLEAN NOT NULL DEFAULT 0;")
-            except sqlite3.OperationalError:
-                pass
+        pick_alters = [
+            ("is_sportybet_special", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("closing_odds_decimal", "FLOAT"),
+            ("closing_implied_prob", "FLOAT"),
+            ("clv_percent", "FLOAT"),
+            ("closing_captured_at_utc", "DATETIME"),
+        ]
+        for col_name, col_def in pick_alters:
+            if col_name not in p_cols:
+                try:
+                    cur.execute(f"ALTER TABLE published_picks ADD COLUMN {col_name} {col_def};")
+                except sqlite3.OperationalError:
+                    pass
         conn.commit()
         conn.close()
 
@@ -226,7 +234,7 @@ class Repository:
                 home_q1=data.get("home_q1"),
                 away_q1=data.get("away_q1"),
                 max_home_lead=data.get("max_home_lead"),
-                max_away_lead=data.get("away_away_lead") if False else data.get("max_away_lead"),
+                max_away_lead=data.get("max_away_lead"),
                 source=data.get("source", "unknown"),
             )
             s.add(rec)
@@ -353,6 +361,12 @@ class Repository:
                 )
             )
             if existing:
+                if existing.status in ("pending_review", "skipped") and pick_data.get("status") == "pending_review":
+                    existing.status = "pending_review"
+                    existing.odds_decimal = pick_data.get("odds_decimal", existing.odds_decimal)
+                    existing.market_label = pick_data.get("market_label", existing.market_label)
+                    existing.reasons_json = pick_data.get("reasons_json", existing.reasons_json)
+                    s.commit()
                 return existing
             rec = PublishedPick(**pick_data)
             s.add(rec)
@@ -509,6 +523,10 @@ class Repository:
                     sp["losses"] += 1
                 sp["profit"] += r.profit_units or 0.0
 
+            clv_vals = [float(r.clv_percent) for r in rows if r.clv_percent is not None]
+            avg_clv = round(sum(clv_vals) / len(clv_vals), 2) if clv_vals else None
+            beat_clv_rate = round(sum(1 for v in clv_vals if v > 0) / len(clv_vals) * 100.0, 1) if clv_vals else None
+
             total_matches = s.query(MatchRecord).count()
             return {
                 "total_settled": len(rows),
@@ -519,8 +537,45 @@ class Repository:
                 "profit_units": round(profit, 2),
                 "roi_percent": round(roi, 1),
                 "by_sport": by_sport,
+                "clv_tracked": len(clv_vals),
+                "avg_clv_percent": avg_clv,
+                "beat_closing_rate": beat_clv_rate,
                 "db_matches": total_matches,
             }
+
+    def get_picks_needing_closing_line(
+        self,
+        now_utc: datetime,
+        min_minutes: int = 5,
+        max_minutes: int = 35,
+    ) -> list[PublishedPick]:
+        win_start = now_utc + timedelta(minutes=min_minutes)
+        win_end = now_utc + timedelta(minutes=max_minutes)
+        with self.session() as s:
+            stmt = select(PublishedPick).where(
+                PublishedPick.status.in_(["published", "pending_review"]),
+                PublishedPick.closing_odds_decimal.is_(None),
+                PublishedPick.kickoff_utc >= win_start,
+                PublishedPick.kickoff_utc <= win_end,
+            )
+            return list(s.scalars(stmt).all())
+
+    def update_pick_closing_line(
+        self,
+        pick_id: int,
+        closing_odds: float,
+        closing_implied_prob: float,
+        clv_percent: float,
+    ) -> None:
+        with self.session() as s:
+            rec = s.get(PublishedPick, pick_id)
+            if not rec:
+                return
+            rec.closing_odds_decimal = round(closing_odds, 3)
+            rec.closing_implied_prob = round(closing_implied_prob, 4)
+            rec.clv_percent = round(clv_percent, 2)
+            rec.closing_captured_at_utc = datetime.now(timezone.utc)
+            s.commit()
 
     def simulate_weekly_bankroll(
         self,

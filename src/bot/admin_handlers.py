@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,17 +16,27 @@ from aiogram.types import (
     Message,
 )
 
+from src.agent.knowledge_store import KnowledgeStore
+from src.agent.news_guard import run_news_guard_batch
+from src.agent.overrides import LearnedOverridesStore
+from src.agent.sports_agent import SportsAdminAgent
+from src.agent.weekly_learner import (
+    apply_stored_learning_proposal,
+    execute_weekly_learning_review,
+)
 from src.bot.formatter import format_candidate_preview, format_weekly_bankroll_report
 from src.bot.gemini_writer import enrich_candidates_with_gemini
 from src.bot.publisher import (
     build_review_keyboard,
+    build_single_pick_keyboard,
     current_week_bounds,
     execute_settlement_step,
     get_bankroll_params,
     previous_week_bounds,
     publish_date_to_channel,
+    publish_single_pick_to_channel,
 )
-from src.config import LeagueConfig, Settings
+from src.config import LeagueConfig, Settings, load_thresholds_config
 from src.db.repository import Repository
 from src.engine.trust_score import evaluate_upcoming_slate, persist_daily_candidates
 from src.ingest.pipeline import run_data_sync_pipeline
@@ -39,6 +50,8 @@ def build_admin_router(
     started_at_utc: datetime,
 ) -> Router:
     router = Router()
+    knowledge_store = KnowledgeStore(settings.abs_database_path.parent / "knowledge")
+    admin_agent = SportsAdminAgent(repo, settings, leagues, thresholds, knowledge=knowledge_store)
 
     def is_admin(user_id: int | None) -> bool:
         return user_id == settings.telegram_admin_id
@@ -67,7 +80,11 @@ def build_admin_router(
             "/stats — 7d / 30d / All-time win rate & stats\n"
             "/mode — Switch between AUTO, REVIEW, or PAUSED\n"
             "/leagues — View or toggle active leagues\n"
-            "/backup — Download database backup"
+            "/backup — Download database backup\n"
+            "/learn — Run Harness²-Lite self-learning &amp; walk-forward review\n"
+            "/rollback — Revert the last applied learned override\n"
+            "/ask &lt;question&gt; — Chat with the Sports Strategist Agent (or just type freely in DM!)\n"
+            "/clear — Reset agent chat memory"
         )
         await message.answer(text, parse_mode="HTML")
 
@@ -107,10 +124,19 @@ def build_admin_router(
         sync_info = await run_data_sync_pipeline(repo, settings, leagues, thresholds, bootstrap=False)
         singles, sporty_specials, double_pair, traps = evaluate_upcoming_slate(repo, settings_leagues := leagues, thresholds, horizon_hours=26)
         all_to_enrich = [*singles, *sporty_specials]
+        news_verdicts = {}
+        if settings.gemini_api_key and (all_to_enrich or traps):
+            guard_batch = [*all_to_enrich, *traps[:5]]
+            lg_notes = {c.match.league_id: knowledge_store.read_league_notes(c.match.league_id) for c in guard_batch}
+            news_verdicts = await run_news_guard_batch(
+                guard_batch, api_key=settings.gemini_api_key, model=settings.gemini_model, league_notes_map=lg_notes
+            )
         if all_to_enrich and settings.gemini_api_key:
             await enrich_candidates_with_gemini(all_to_enrich, settings.gemini_api_key, settings.gemini_model)
 
-        preview_html = format_candidate_preview(singles, sporty_specials, double_pair, traps, settings.bot_timezone)
+        preview_html = format_candidate_preview(
+            singles, sporty_specials, double_pair, traps, settings.bot_timezone, news_verdicts=news_verdicts
+        )
         kb: InlineKeyboardMarkup | None = None
         if singles or sporty_specials or double_pair:
             try:
@@ -193,11 +219,20 @@ def build_admin_router(
             rate = round((w_i / (w_i + l_i) * 100.0), 0) if (w_i + l_i) > 0 else 0
             sp_lines.append(f"• {sp.capitalize()}: {w_i}W - {l_i}L ({rate:g}%)")
 
+        clv_block = ""
+        if sall.get("clv_tracked", 0) > 0 and sall.get("avg_clv_percent") is not None:
+            c_sign = "+" if sall["avg_clv_percent"] >= 0 else ""
+            clv_block = (
+                f"\n\n📈 <b>Closing Line Value (CLV — {sall['clv_tracked']} picks):</b>\n"
+                f"• Avg CLV: <b>{c_sign}{sall['avg_clv_percent']}%</b> | Beat Close: <b>{sall['beat_closing_rate']}%</b>"
+            )
+
         text = (
             "📊 <b>WIN RATE OVERVIEW</b>\n\n"
             + fmt_block("Last 7 Days", s7) + "\n"
             + fmt_block("Last 30 Days", s30) + "\n"
             + fmt_block("All-Time", sall)
+            + clv_block
             + ("\n\n<b>By Sport:</b>\n" + "\n".join(sp_lines) if sp_lines else "\n\n<i>No settled picks yet.</i>")
             + "\n\n<i>Tip: Send /weekly to view the 1,000 bankroll simulation.</i>"
         )
@@ -332,5 +367,139 @@ def build_admin_router(
         await callback.answer("Posted results to channel!")
         if callback.message:
             await callback.message.edit_reply_markup(reply_markup=None)
+
+    @router.callback_query(F.data.startswith("post_single_pick:"))
+    async def cb_post_single_pick(callback: CallbackQuery, bot: Bot) -> None:
+        if not is_admin(callback.from_user.id if callback.from_user else None):
+            await callback.answer("Unauthorized", show_alert=True)
+            return
+        try:
+            pid = int((callback.data or "").split(":", 1)[1])
+        except ValueError:
+            await callback.answer("Invalid pick ID", show_alert=True)
+            return
+        ok, msg = await publish_single_pick_to_channel(bot, repo, settings, pid)
+        await callback.answer("Posted to channel!" if ok else "Notice")
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(msg, parse_mode="HTML")
+
+    @router.callback_query(F.data.startswith("discard_single_pick:"))
+    async def cb_discard_single_pick(callback: CallbackQuery) -> None:
+        if not is_admin(callback.from_user.id if callback.from_user else None):
+            await callback.answer("Unauthorized", show_alert=True)
+            return
+        try:
+            pid = int((callback.data or "").split(":", 1)[1])
+        except ValueError:
+            await callback.answer("Invalid pick ID", show_alert=True)
+            return
+        with repo.session() as s:
+            from src.db.models import PublishedPick
+            rec = s.get(PublishedPick, pid)
+            if rec and rec.status == "pending_review":
+                rec.status = "skipped"
+                s.commit()
+        await callback.answer("Discarded")
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(f"🗑 Discarded staged pick #{pid}.")
+
+    def _md_to_telegram_html(raw: str) -> str:
+        safe = html.escape(raw or "Done.")
+        safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
+        safe = re.sub(r"`([^`]+)`", r"<code>\1</code>", safe)
+        return safe
+
+    async def _handle_agent_chat(message: Message, prompt_text: str) -> None:
+        if not prompt_text.strip():
+            await message.answer(
+                "💬 Ask me anything about upcoming matches, held-back picks, safer lines, CLV stats, or say "
+                "<i>'stage Aston Villa Over 1.5 bookings @ 1.35 to post'</i>.",
+                parse_mode="HTML",
+            )
+            return
+        thinking = await message.answer("🧠 <i>Checking database, model lines &amp; live team news...</i>", parse_mode="HTML")
+        reply = await admin_agent.chat(prompt_text)
+        safe_txt = _md_to_telegram_html(reply.text)
+        if len(safe_txt) > 3900:
+            safe_txt = safe_txt[:3900] + "\n..."
+
+        kb = build_single_pick_keyboard(reply.staged_pick_ids[-1]) if reply.staged_pick_ids else None
+        try:
+            await thinking.edit_text(safe_txt, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            await message.answer(safe_txt, parse_mode="HTML", reply_markup=kb)
+
+    @router.message(Command("learn"))
+    async def cmd_learn(message: Message, bot: Bot) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return
+        await message.answer("🧬 <i>Running Harness²-Lite performance &amp; walk-forward probe...</i>", parse_mode="HTML")
+        await execute_weekly_learning_review(
+            bot, repo, settings, leagues, thresholds, send_if_no_proposals=True
+        )
+
+    @router.message(Command("rollback"))
+    async def cmd_rollback(message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return
+        overrides = LearnedOverridesStore(settings.abs_database_path.parent)
+        ok, msg = overrides.rollback_last()
+        if ok:
+            fresh = load_thresholds_config(data_dir=settings.abs_database_path.parent)
+            thresholds.clear()
+            thresholds.update(fresh)
+        await message.answer(f"↩️ {html.escape(msg)}")
+
+    @router.callback_query(F.data.startswith("learn_apply:"))
+    async def cb_learn_apply(callback: CallbackQuery) -> None:
+        if not is_admin(callback.from_user.id if callback.from_user else None):
+            await callback.answer("Unauthorized", show_alert=True)
+            return
+        pid = (callback.data or "").split(":", 1)[1]
+        ok, msg = apply_stored_learning_proposal(repo, settings, thresholds, pid)
+        if ok:
+            fresh = load_thresholds_config(data_dir=settings.abs_database_path.parent)
+            thresholds.clear()
+            thresholds.update(fresh)
+        await callback.answer("Applied!" if ok else "Notice")
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(_md_to_telegram_html(msg), parse_mode="HTML")
+
+    @router.callback_query(F.data.startswith("learn_reject:"))
+    async def cb_learn_reject(callback: CallbackQuery) -> None:
+        if not is_admin(callback.from_user.id if callback.from_user else None):
+            await callback.answer("Unauthorized", show_alert=True)
+            return
+        pid = (callback.data or "").split(":", 1)[1]
+        repo.set_state(f"learning_proposal:{pid}", "")
+        await callback.answer("Proposal rejected")
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer("⏭ Learning proposal rejected — current rules unchanged.")
+
+    @router.message(Command("clear"))
+    async def cmd_clear_agent(message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return
+        admin_agent.clear_history()
+        await message.answer("🧹 Agent chat memory cleared.")
+
+    @router.message(Command("ask"))
+    async def cmd_ask(message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return
+        raw = (message.text or "").strip()
+        parts = raw.split(maxsplit=1)
+        q = parts[1] if len(parts) > 1 else ""
+        await _handle_agent_chat(message, q)
+
+    @router.message(F.chat.type == "private", F.text, ~F.text.startswith("/"))
+    async def dm_free_chat(message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return
+        await _handle_agent_chat(message, message.text or "")
 
     return router

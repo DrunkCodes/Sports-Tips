@@ -27,8 +27,13 @@ def _match_kambi_league(event_obj: dict[str, Any], sport_leagues: list[LeagueCon
     path_names = [str(p.get("englishName") or "").strip().lower() for p in (event_obj.get("path") or [])]
     path_blob = " | ".join(path_names + [group])
 
-    # Ignore domestic cup competitions so cross-division cup ties never pollute league regime models
+    # Ignore domestic cup competitions, women's leagues, and youth/reserve divisions
     if any(w in group for w in ("cup", "copa", "pokal", "coupe", "trofeo", "trophy", "shield", "supercup")):
+        return None
+    home_l = str(event_obj.get("homeName") or "").lower()
+    away_l = str(event_obj.get("awayName") or "").lower()
+    fixture_blob = f"{path_blob} | {home_l} | {away_l}"
+    if any(w in fixture_blob for w in ("(w)", "women", "frauen", "femin", "u21", "u23", "u19", "u18", "youth", "reserves", "premier league 2", "pl2")):
         return None
 
     for lg in sport_leagues:
@@ -178,8 +183,28 @@ def _parse_kambi_bet_offers(
                 repo.upsert_odds(match_key, "kambi_derived", "dnb", "away", 0.0, da, pda)
                 saved += 5
 
-        # 2. Draw No Bet or Moneyline (Including OT)
-        elif ("draw no bet" in label or "including overtime" in label or label == "match odds") and len(outcomes) == 2:
+        # 2. Draw No Bet or Moneyline (Including OT) — strictly exclude Spreads/Handicaps & Totals!
+        elif (
+            (
+                "draw no bet" in label
+                or label in (
+                    "match odds",
+                    "moneyline",
+                    "moneyline - including overtime",
+                    "match odds - including overtime",
+                    "winner (incl. overtime)",
+                )
+                or (
+                    "including overtime" in label
+                    and bo_type == "match"
+                    and "handicap" not in label
+                    and "spread" not in label
+                    and "total" not in label
+                )
+            )
+            and len(outcomes) == 2
+            and all(o.get("line") is None for o in outcomes)
+        ):
             o_map = {str(o.get("type")): float(o["odds"]) / 1000.0 for o in outcomes}
             oh, oa = o_map.get("OT_ONE"), o_map.get("OT_TWO")
             if oh and oa:
@@ -276,6 +301,10 @@ def _save_kambi_over_under(
     line = float(o_ov["line"]) / 1000.0
     ov = float(o_ov["odds"]) / 1000.0
     un = float(o_un["odds"]) / 1000.0
+    # Skip Kambi-only extreme alt corner/card lines (e.g. Under 12.5 @ 1.32 / Over 12.5 @ 3.00) missing on most bookies
+    if market_code in ("corners_total", "corners_home", "cards_total", "cards_home", "cards_away"):
+        if not (1.42 <= ov <= 2.45 or 1.42 <= un <= 2.45):
+            return 0
     p_ov, p_un = devig_two_way(ov, un)
     repo.upsert_odds(match_key, "kambi", market_code, "over", line, ov, p_ov)
     repo.upsert_odds(match_key, "kambi", market_code, "under", line, un, p_un)

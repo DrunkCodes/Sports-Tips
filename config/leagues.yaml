@@ -107,13 +107,39 @@ soccer:
     kambi_terms: ["Ligue 2"]
     odds_api_key: "soccer_france_ligue_two"
 
+  - id: ned_eredivisie
+    name: "Netherlands Eredivisie"
+    country: "Netherlands"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 8
+    relegation_spots: 3
+    fduk_code: "N1"
+    espn_slug: "ned.1"
+    kambi_terms: ["Eredivisie"]
+    odds_api_key: "soccer_netherlands_eredivisie"
+
   - id: ned_eerste
     name: "Netherlands Eerste Divisie"
     country: "Netherlands"
     tier: "non_major"
-    enabled: true
+    enabled: false  # Disabled: no VPS-accessible completed-match feed while ESPN returns 403
     espn_slug: "ned.2"
     kambi_terms: ["Eerste Divisie", "Keuken Kampioen"]
+
+  - id: sco_prem
+    name: "Scotland Premiership"
+    country: "Scotland"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 6
+    relegation_spots: 2
+    fduk_code: "SC0"
+    espn_slug: "sco.1"
+    kambi_terms: ["Premiership"]
+    odds_api_key: "soccer_spl"
 
   - id: sco_champ
     name: "Scotland Championship"
@@ -123,6 +149,19 @@ soccer:
     fduk_code: "SC1"
     espn_slug: "sco.2"
     kambi_terms: ["Championship"]
+
+  - id: gre_super
+    name: "Greece Super League"
+    country: "Greece"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 6
+    relegation_spots: 2
+    fduk_code: "G1"
+    espn_slug: "gre.1"
+    kambi_terms: ["Super League"]
+    odds_api_key: "soccer_greece_super_league"
 
   - id: bel_pro
     name: "Belgium Pro League"
@@ -158,7 +197,7 @@ soccer:
     name: "Brazil Serie B"
     country: "Brazil"
     tier: "non_major"
-    enabled: true
+    enabled: false  # Disabled: off-season & no VPS-accessible results feed while ESPN returns 403
     espn_slug: "bra.2"
     kambi_terms: ["Serie B", "Série B"]
     odds_api_key: "soccer_brazil_serie_b"
@@ -258,6 +297,10 @@ hockey:
     country: "Sweden"
     tier: "non_major"
     enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 10
+    relegation_spots: 2
+    has_relegation: true
     kambi_terms: ["SHL"]
     odds_api_key: "icehockey_sweden_hockey_league"
 
@@ -266,6 +309,10 @@ hockey:
     country: "Sweden"
     tier: "non_major"
     enabled: true
+    promotion_spots: 6
+    playoff_cutoff: 10
+    relegation_spots: 2
+    has_relegation: true
     kambi_terms: ["HockeyAllsvenskan"]
     odds_api_key: "icehockey_sweden_allsvenskan"
 
@@ -274,6 +321,10 @@ hockey:
     country: "Finland"
     tier: "non_major"
     enabled: true
+    promotion_spots: 4
+    playoff_cutoff: 12
+    relegation_spots: 2
+    has_relegation: true
     kambi_terms: ["Liiga", "SM-Liiga"]
     odds_api_key: "icehockey_liiga"
 
@@ -297,7 +348,7 @@ basketball:
     name: "NCAA D1 Mid-Major Basketball"
     country: "USA"
     tier: "non_major"
-    enabled: true
+    enabled: false  # Disabled: 0 completed matches while ESPN returns 403 (saves Odds API credits)
     espn_slug: "mens-college-basketball"
     espn_groups: "50"
     exclude_power_conferences: ["ACC", "Big 12", "Big East", "Big Ten", "SEC"]

@@ -155,6 +155,10 @@ class PublishedPick(Base):
     final_score_str: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     telegram_msg_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    closing_odds_decimal: Mapped[float | None] = mapped_column(Float, nullable=True)
+    closing_implied_prob: Mapped[float | None] = mapped_column(Float, nullable=True)
+    clv_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    closing_captured_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     settled_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

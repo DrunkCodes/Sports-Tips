@@ -475,3 +475,367 @@ def test_progressive_ladders_and_corners_cards_q1_h1_grading() -> None:
         )
         res, _ = grade_pick_against_match(pk, dummy_match)  # type: ignore[misc]
         assert res == "WIN"
+
+
+def test_kambi_nba_betoffers_do_not_overwrite_moneyline_and_filter_youth_women(tmp_path: Path) -> None:
+    from src.ingest.kambi_odds import _match_kambi_league, _parse_kambi_bet_offers
+
+    repo = Repository(tmp_path / "kambi_test.db")
+    bet_offers = [
+        {
+            "criterion": {"englishLabel": "Moneyline - Including Overtime"},
+            "betOfferType": {"englishName": "Match"},
+            "outcomes": [
+                {"type": "OT_ONE", "status": "OPEN", "odds": 1220},
+                {"type": "OT_TWO", "status": "OPEN", "odds": 4200},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Point Spread - Including Overtime"},
+            "betOfferType": {"englishName": "Handicap"},
+            "outcomes": [
+                {"type": "OT_ONE", "status": "OPEN", "line": -10500, "odds": 2600},
+                {"type": "OT_TWO", "status": "OPEN", "line": 10500, "odds": 1470},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Points - Including Overtime"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 214500, "odds": 1900},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 214500, "odds": 1910},
+            ],
+        },
+    ]
+    saved = _parse_kambi_bet_offers(repo, "nba_magic_kings", "basketball", bet_offers)
+    assert saved == 6
+    odds = {(o.market_code, o.selection, o.line): o.odds_decimal for o in repo.get_odds_for_match("nba_magic_kings")}
+    assert odds[("moneyline", "home", 0.0)] == 1.22
+    assert odds[("moneyline", "away", 0.0)] == 4.20
+    assert odds[("spread", "home", -10.5)] == 2.60
+    assert odds[("spread", "away", 10.5)] == 1.47
+    assert odds[("total", "over", 214.5)] == 1.90
+    assert odds[("total", "under", 214.5)] == 1.91
+
+    # Verify extreme Kambi-only corner alt lines (12.5 @ 3.00 / 1.32) are filtered while universal lines (11.5 @ 2.40 / 1.51) stay
+    corner_offers = [
+        {
+            "criterion": {"englishLabel": "Total Corners"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 11500, "odds": 2400},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 11500, "odds": 1510},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Corners"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 12500, "odds": 3000},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 12500, "odds": 1320},
+            ],
+        },
+    ]
+    c_saved = _parse_kambi_bet_offers(repo, "rio_benfica", "soccer", corner_offers)
+    assert c_saved == 2
+    c_odds = {(o.market_code, o.selection, o.line): o.odds_decimal for o in repo.get_odds_for_match("rio_benfica")}
+    assert ("corners_total", "under", 11.5) in c_odds
+    assert ("corners_total", "under", 12.5) not in c_odds
+
+    epl = LeagueConfig(
+        id="eng_epl", name="England Premier League", country="England",
+        sport="soccer", tier="major", kambi_terms=["Premier League"],
+    )
+    assert _match_kambi_league(
+        {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Everton U21", "awayName": "West Brom U21"},
+        [epl],
+    ) is None
+    assert _match_kambi_league(
+        {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Chelsea (W)", "awayName": "Arsenal (W)"},
+        [epl],
+    ) is None
+    assert _match_kambi_league(
+        {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Chelsea", "awayName": "Aston Villa"},
+        [epl],
+    ) is epl
+
+
+def test_trap_preview_deduplicates_matches() -> None:
+    from src.bot.formatter import format_candidate_preview
+
+    now = datetime.now(timezone.utc)
+    m1 = MatchRecord(
+        match_key="m_rio", sport="soccer", league_id="por_primeira", league_name="Liga Portugal",
+        kickoff_utc=now, status="scheduled", home_team="Rio Ave", away_team="Benfica",
+        home_canonical="rio ave", away_canonical="benfica",
+    )
+    m2 = MatchRecord(
+        match_key="m_che", sport="soccer", league_id="eng_epl", league_name="EPL",
+        kickoff_utc=now, status="scheduled", home_team="Chelsea", away_team="Aston Villa",
+        home_canonical="chelsea", away_canonical="aston villa",
+    )
+    traps = [
+        CandidatePick(m1, "Under 10.5 Total Corners", "corners_total", "under", 10.5, 1.80, 1.40, 0.73, 0.51, 31.7, 81, 26, 25, 30, 1.5, "High Confidence", [], True),
+        CandidatePick(m1, "Under 9.5 Total Corners", "corners_total", "under", 9.5, 2.25, 1.60, 0.64, 0.41, 43.4, 75, 20, 25, 30, 1.0, "Solid Pick", [], True),
+        CandidatePick(m2, "Aston Villa — Over 2.5 Team Bookings (Cards)", "cards_away", "over", 2.5, 1.73, 1.37, 0.75, 0.55, 29.5, 71, 22, 19, 30, 1.0, "Solid Pick", [], True),
+    ]
+    preview = format_candidate_preview([], [], None, traps, "Africa/Lagos")
+    assert preview.count("Rio Ave vs Benfica") == 1
+    assert "Under 10.5 Total Corners" in preview
+    assert "Chelsea vs Aston Villa" in preview
+
+
+def test_league_dna_season_phase_and_clv_tracking(tmp_path: Path) -> None:
+    from src.config import load_leagues_config
+    from src.engine.clv import compute_clv_percent
+    from src.engine.league_intelligence import compute_season_phase, load_league_profiles
+
+    leagues = load_leagues_config()
+    by_id = {lg.id: lg for lg in leagues}
+    # Dead ESPN-blocked leagues disabled; high-data FDUK leagues enabled
+    assert by_id["ned_eredivisie"].enabled and by_id["ned_eredivisie"].fduk_code == "N1"
+    assert by_id["sco_prem"].enabled and by_id["sco_prem"].fduk_code == "SC0"
+    assert by_id["gre_super"].enabled and by_id["gre_super"].fduk_code == "G1"
+    assert by_id["fin_liiga"].enabled and by_id["swe_shl"].enabled and by_id["swe_allsvenskan"].enabled
+    assert not by_id["ncaab_mid_major"].enabled
+
+    profiles = load_league_profiles(leagues)
+    # EPL restricts to derivatives/1UP; Eredivisie blocks blind Under locks; EuroLeague has stronger home court than NBA
+    assert profiles["eng_epl"].is_market_permitted("cards_away", "away_cards_psych")
+    assert not profiles["eng_epl"].is_market_permitted("dnb", "home_control")
+    assert not profiles["ned_eredivisie"].is_market_permitted("total", "lock_under")
+    assert profiles["ned_eredivisie"].is_market_permitted("dnb", "home_control")
+    assert profiles["euroleague_domestic"].home_advantage_mult > profiles["nba"].home_advantage_mult
+
+    # Season-phase detection: Early season vs Winter Congestion vs Post-Break Rust
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    early_ctx = compute_season_phase(profiles["eng_champ"], [], now, base_shrinkage_k=4.0)
+    assert early_ctx.phase == "EARLY_SEASON"
+    assert early_ctx.effective_shrinkage_k > 5.0
+    assert early_ctx.trust_adjustment < 0
+
+    # Simulate 20 completed matches per team in Championship right before Dec 21 -> WINTER_CONGESTION
+    comp_champ = [
+        MatchRecord(
+            match_key=f"c_{i}", sport="soccer", league_id="eng_champ", league_name="Champ",
+            kickoff_utc=now - timedelta(days=2 + (i % 10)), status="completed",
+            home_team="A", away_team="B", home_canonical="a", away_canonical="b",
+            home_score=1, away_score=1,
+        )
+        for i in range(20)
+    ]
+    winter_ctx = compute_season_phase(profiles["eng_champ"], comp_champ, now, base_shrinkage_k=4.0)
+    assert winter_ctx.phase == "WINTER_CONGESTION"
+    assert winter_ctx.fatigue_scale > 1.2
+
+    # CLV math & DB persistence
+    clv_pos = compute_clv_percent(taken_odds=1.80, closing_implied_prob=0.60)
+    assert abs(clv_pos - 8.0) < 1e-4
+
+    repo = Repository(tmp_path / "clv_test.db")
+    ko_soon = now + timedelta(minutes=20)
+    p = repo.save_pick(
+        {
+            "pick_date": "2026-12-21", "match_key": "m_clv", "sport": "soccer",
+            "league_id": "por_primeira", "league_name": "Liga Portugal", "tier": "non_major",
+            "kickoff_utc": ko_soon, "home_team": "Rio Ave", "away_team": "Benfica",
+            "market_label": "Under 11.5 Total Corners", "market_code": "corners_total",
+            "selection": "under", "line": 11.5, "odds_decimal": 1.51, "min_playable_odds": 1.42,
+            "fair_prob": 0.80, "market_prob": 0.614, "ev_percent": 22.1,
+            "trust_score": 85, "consistency_score": 30, "catalyst_score": 25, "value_score": 30,
+            "stake_units": 1.5, "tier_label": "High Confidence", "status": "published",
+        }
+    )
+    due = repo.get_picks_needing_closing_line(now, min_minutes=5, max_minutes=35)
+    assert len(due) == 1 and due[0].id == p.id
+
+    repo.update_pick_closing_line(p.id, closing_odds=1.42, closing_implied_prob=0.68, clv_percent=compute_clv_percent(1.51, 0.68))
+    assert repo.get_picks_needing_closing_line(now, min_minutes=5, max_minutes=35) == []
+    repo.update_pick_settlement(p.id, "WIN", 0.765, "2-5")
+    stats = repo.compute_stats_summary()
+    assert stats["clv_tracked"] == 1
+    assert stats["avg_clv_percent"] > 0
+    assert stats["beat_closing_rate"] == 100.0
+
+
+def test_phase2_knowledge_store_and_agent_tools(tmp_path: Path) -> None:
+    from src.agent.knowledge_store import KnowledgeStore
+    from src.agent.news_guard import _extract_json_object
+    from src.agent.sports_agent import SportsAdminAgent
+    from src.config import Settings, load_leagues_config, load_thresholds_config
+
+    # 1. KnowledgeStore plain-Markdown persistence
+    ks = KnowledgeStore(tmp_path / "knowledge")
+    ks.append_league_note("por_primeira", "Benfica rotates heavily after Champions League away trips.", source="admin")
+    assert "Benfica rotates heavily" in ks.read_league_notes("por_primeira")
+    ks.append_lesson("Lowered corners floor", "Kept 1.42 floor for corners/cards to avoid Kambi-only lines.")
+    assert "Lowered corners floor" in ks.read_lessons()
+
+    # 2. News guard JSON extraction from fenced/grounded LLM output
+    parsed = _extract_json_object('Here is the check:\n```json\n{"verdict": "STEP_DOWN", "note": "Star striker doubtful", "safer_suggestion": "Villa Over 1.5 Cards"}\n```')
+    assert parsed is not None and parsed["verdict"] == "STEP_DOWN"
+
+    # 3. SportsAdminAgent tools (inspect + manage_league_note + stage_pick_for_channel with DB & custom odds)
+    repo = Repository(tmp_path / "agent_test.db")
+    now = datetime.now(timezone.utc)
+    m = repo.upsert_match(
+        {
+            "sport": "soccer", "league_id": "eng_epl", "league_name": "England Premier League",
+            "tier": "major", "kickoff_utc": now + timedelta(hours=6), "status": "scheduled",
+            "home_team": "Chelsea", "away_team": "Aston Villa", "source": "test",
+        }
+    )
+    repo.upsert_odds(m.match_key, "sportybet_universal", "cards_away", "over", 2.5, 1.73, 0.546)
+
+    settings = Settings(
+        telegram_bot_token="123:test",
+        telegram_channel_id=-100123,
+        telegram_admin_id=999,
+        gemini_api_key="",
+        database_path=str(tmp_path / "agent_test.db"),
+    )
+    agent = SportsAdminAgent(repo, settings, load_leagues_config(), load_thresholds_config(), knowledge=ks)
+
+    insp = agent._tool_inspect_match_options({"team_query": "Aston Villa"})
+    assert insp["match"] == "Chelsea vs Aston Villa"
+    assert insp["league_id"] == "eng_epl"
+    assert len(insp["available_raw_odds_sample"]) == 1
+
+    # Stage custom stepped-down pick (e.g. Aston Villa Over 1.5 Bookings @ 1.35 not in DB)
+    staged_ids: list[int] = []
+    res = agent._tool_stage_pick_for_channel(
+        {
+            "team_query": "Aston Villa",
+            "market_code": "cards_away",
+            "selection": "over",
+            "line": 1.5,
+            "market_label": "Aston Villa — Over 1.5 Team Bookings (Cards)",
+            "custom_odds": 1.35,
+            "reason_1": "Villa averages 2.5 away cards under heavy possession pressure.",
+            "reason_2": "Stepped down from Over 2.5 for higher safety.",
+        },
+        staged_ids,
+    )
+    assert res["staged"] is True
+    assert len(staged_ids) == 1
+    saved_pick = repo.get_pick_by_id(staged_ids[0])
+    assert saved_pick is not None and saved_pick.odds_decimal == 1.35 and saved_pick.status == "pending_review"
+
+
+def test_phase3_harness_walk_forward_probe_overrides_and_rollback(tmp_path: Path) -> None:
+    from src.agent.overrides import LearnedOverridesStore
+    from src.agent.weekly_learner import (
+        apply_stored_learning_proposal,
+        generate_verified_learning_proposals,
+    )
+    from src.config import Settings, load_leagues_config, load_thresholds_config
+    from src.engine.league_intelligence import load_league_profiles
+
+    repo = Repository(tmp_path / "learn_test.db")
+    base_dt = datetime(2026, 11, 1, 15, 0, tzinfo=timezone.utc)
+
+    # 1. Small sample guardrail (<20 settled picks) -> MUST return 0 proposals (anti-overfitting!)
+    for i in range(6):
+        p = repo.save_pick(
+            {
+                "pick_date": f"2026-11-0{i+1}", "match_key": f"small_{i}", "sport": "soccer",
+                "league_id": "eng_epl", "league_name": "EPL", "tier": "major",
+                "kickoff_utc": base_dt + timedelta(days=i), "home_team": "A", "away_team": "B",
+                "market_label": "Corners", "market_code": "corners_total", "selection": "over",
+                "line": 9.5, "odds_decimal": 1.85, "min_playable_odds": 1.42, "fair_prob": 0.60,
+                "market_prob": 0.52, "ev_percent": 11.0, "trust_score": 74, "consistency_score": 24,
+                "catalyst_score": 25, "value_score": 25, "stake_units": 1.0, "tier_label": "Solid Pick",
+                "status": "published",
+            }
+        )
+        repo.update_pick_closing_line(p.id, 1.95, 0.49, -9.35)
+        repo.update_pick_settlement(p.id, "LOSS", -1.0, "1-1")
+
+    base_thresholds = load_thresholds_config(data_dir=tmp_path)
+    perf_small, props_small = generate_verified_learning_proposals(repo, base_thresholds)
+    assert perf_small["total_settled"] == 6 and props_small == []
+
+    # 2. Build realistic 45-pick history: 25 winning por_primeira cards + 14 more losing eng_epl corners_total (20 total weak)
+    for i in range(14):
+        p = repo.save_pick(
+            {
+                "pick_date": f"2026-11-{10 + (i % 18):02d}", "match_key": f"bad_{i}", "sport": "soccer",
+                "league_id": "eng_epl", "league_name": "EPL", "tier": "major",
+                "kickoff_utc": base_dt + timedelta(days=8 + i * 2), "home_team": "A", "away_team": "B",
+                "market_label": "Corners", "market_code": "corners_total", "selection": "over",
+                "line": 9.5, "odds_decimal": 1.85, "min_playable_odds": 1.42, "fair_prob": 0.60,
+                "market_prob": 0.52, "ev_percent": 11.0, "trust_score": 74, "consistency_score": 24,
+                "catalyst_score": 25, "value_score": 25, "stake_units": 1.0, "tier_label": "Solid Pick",
+                "status": "published",
+            }
+        )
+        repo.update_pick_closing_line(p.id, 1.96, 0.48, -11.2)
+        res = "WIN" if (i % 5 == 0) else "LOSS"
+        repo.update_pick_settlement(p.id, res, 0.85 if res == "WIN" else -1.0, "1-1")
+
+    for i in range(25):
+        p = repo.save_pick(
+            {
+                "pick_date": f"2026-11-{1 + (i % 27):02d}", "match_key": f"good_{i}", "sport": "soccer",
+                "league_id": "por_primeira", "league_name": "Liga Portugal", "tier": "non_major",
+                "kickoff_utc": base_dt + timedelta(days=1 + i * 1.5), "home_team": "C", "away_team": "D",
+                "market_label": "Cards", "market_code": "cards_away", "selection": "over",
+                "line": 2.5, "odds_decimal": 1.80, "min_playable_odds": 1.42, "fair_prob": 0.68,
+                "market_prob": 0.53, "ev_percent": 22.0, "trust_score": 81, "consistency_score": 26,
+                "catalyst_score": 25, "value_score": 30, "stake_units": 1.0, "tier_label": "High Confidence",
+                "status": "published",
+            }
+        )
+        repo.update_pick_closing_line(p.id, 1.65, 0.59, 6.2)
+        res = "WIN" if (i % 4 != 0) else "LOSS"
+        repo.update_pick_settlement(p.id, res, 0.80 if res == "WIN" else -1.0, "2-1")
+
+    perf, props = generate_verified_learning_proposals(repo, base_thresholds)
+    assert perf["total_settled"] == 45
+    assert len(props) >= 1
+    block_prop = next(p for p in props if p.mutation["target_type"] == "block_league_market")
+    assert block_prop.mutation["league_id"] == "eng_epl"
+    assert block_prop.mutation["market_code"] == "corners_total"
+    assert block_prop.probe.passed and block_prop.probe.oos_roi_after > block_prop.probe.oos_roi_before
+
+    # 3. Apply stored proposal -> verify persistent override merges into LeagueDNA -> verify 1-tap rollback!
+    import json
+    repo.set_state(
+        f"learning_proposal:{block_prop.proposal_id}",
+        json.dumps({
+            "proposal_id": block_prop.proposal_id,
+            "title": block_prop.title,
+            "summary": block_prop.summary,
+            "mutation": block_prop.mutation,
+            "lesson_note": block_prop.lesson_note,
+            "probe_reason": block_prop.probe.reason,
+        }),
+    )
+    settings = Settings(
+        telegram_bot_token="123:test",
+        telegram_channel_id=-100123,
+        telegram_admin_id=999,
+        database_path=str(tmp_path / "learn_test.db"),
+    )
+    ok, _msg = apply_stored_learning_proposal(repo, settings, base_thresholds, block_prop.proposal_id)
+    assert ok
+
+    leagues = load_leagues_config()
+    updated_profiles = load_league_profiles(leagues, data_dir=tmp_path)
+    assert not updated_profiles["eng_epl"].is_market_permitted("corners_total", "corners_territory")
+
+    # Bounded threshold step check: requesting +10 jump must clamp to +2 max per cycle!
+    ov_store = LearnedOverridesStore(tmp_path)
+    ok_b, _ = ov_store.apply_mutation(
+        {"target_type": "threshold", "key": "scoring.min_publish_trust_score", "new_value": 81},
+        current_thresholds=base_thresholds,
+    )
+    assert ok_b
+    merged_t = load_thresholds_config(data_dir=tmp_path)
+    assert merged_t["scoring"]["min_publish_trust_score"] == base_thresholds["scoring"]["min_publish_trust_score"] + 2
+
+    # Rollback reverts threshold mutation cleanly
+    ok_rb, _ = ov_store.rollback_last()
+    assert ok_rb
+    reverted_t = load_thresholds_config(data_dir=tmp_path)
+    assert reverted_t["scoring"]["min_publish_trust_score"] == base_thresholds["scoring"]["min_publish_trust_score"]

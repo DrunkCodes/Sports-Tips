@@ -68,6 +68,16 @@ Before every scan, the engine reconstructs live league standings and measures ex
 * **Bookings Psychology:** Models both **Total Match Bookings** and **Single-Team Bookings (`Over 1.5 / 2.5 Team Cards`)**—capturing aggressive clubs with chronic booking habits, defensive-siege frustration fouls when pinned back, tired defender legs, and high-tension table battles.
 * **Two-Half Absorbing Markov Chain (`1UP` & `2UP`):** SportyBet prices `1X2 – 1UP` and `1X2 – 2UP` from Full-Time `1X2` odds assuming a flat 90-minute scoring clock. Our 90-step Two-Half Absorbing Markov Chain spots **fast-starting 1st-Half teams that tire out in the 2nd Half**—teams whose late-game collapses inflate their odds even though `1UP` pays out as an instant win the moment they go 1 goal ahead!
 
+### G. League DNA & Season-Phase Intelligence ([`league_profiles.yaml`](config/league_profiles.yaml), [`league_intelligence.py`](src/engine/league_intelligence.py))
+* Models each league's real structural physics independently: **home-court/stadium bias** (e.g. fierce EuroLeague arenas & Turkey/Greece/Segunda vs. neutral NBA regular season), **referee card strictness**, **tempo**, **fatigue sensitivity**, **top-heavy talent cliffs**, and **market permissions** (restricting ultra-sharp Big-5 leagues to derivatives & `1UP/2UP`, blocking blind Under 2.5 locks in high-tempo Eredivisie/Bundesliga).
+* **Dynamic Season-Phase Detection:** Automatically adapts Empirical Bayes shrinkage, table urgency, and fatigue sensitivity across `EARLY_SEASON`, `MID_SEASON`, `WINTER_CONGESTION`, `POST_BREAK_RUST`, and `RUN_IN`.
+
+### H. Pre-Kickoff CLV Tracking, Lightweight Telegram DM Agent & Harness²-Lite Weekly Learning ([`src/agent/`](src/agent/), [`clv.py`](src/engine/clv.py))
+* **Closing Line Value (CLV):** Captures pre-kickoff closing odds (`5–35` minutes before kickoff) for active picks to measure true market edge ($\text{CLV\%}$) 10× faster than raw W/L variance.
+* **Pre-Match News & Goalie Guard ([`news_guard.py`](src/agent/news_guard.py)):** Uses Gemini Google Search grounding strictly on daily finalist picks & held-back traps to check injuries, suspensions, UEFA midweek rotation, referee tendencies, and **confirmed starting vs. backup Ice Hockey goalies** — returning `CONFIRM`, `STEP_DOWN`, or `VETO`.
+* **Interactive Telegram DM Strategist Agent ([`sports_agent.py`](src/agent/sports_agent.py)):** Chat freely in Admin DM to inspect any upcoming or held-back match, evaluate safer stepped-down lines, save persistent plain-Markdown league notes (`data/knowledge/`), or **stage any pick with a 1-tap `[✅ Post This Pick to Channel]` button** (automatically graded & CLV-tracked).
+* **Harness²-Lite Recursive Self-Learning Loop ([`weekly_learner.py`](src/agent/weekly_learner.py), [`backtest_probe.py`](src/agent/backtest_probe.py)):** Every Sunday (or via `/learn`), analyzes settled picks + CLV (`>= 20` sample anti-overfitting gate), verifies bounded parameter proposals via **60/40 chronological walk-forward Out-of-Sample probing**, and sends 1-tap `[✅ Apply & Log Lesson]` approvals saved persistently in `data/learned_overrides.yaml` with instant `/rollback`.
+
 ---
 
 ## 3. Supported Sports & Target Markets
@@ -142,32 +152,42 @@ Catanzaro vs Spezia
 Sports-Tips/
 ├── config/
 │   ├── leagues.yaml            # 80/20 league registry, promotion/playoff/relegation cutlines
-│   └── thresholds.yaml         # Pillar floors, progressive trust ladders, 8%/20% bankroll rules
+│   ├── league_profiles.yaml    # Per-league structural DNA (tempo, cards, home bias, market gates)
+│   └── thresholds.yaml         # Pillar floors, progressive trust ladders, 1.30/1.42 odds floors, EV caps
 ├── src/
-│   ├── main.py                 # Headless async entrypoint (aiogram 3 + APScheduler)
-│   ├── config.py               # Environment & YAML configuration loader
+│   ├── main.py                 # Headless async entrypoint (aiogram 3, '/' command menu & 3 APScheduler jobs)
+│   ├── config.py               # Environment, YAML & persistent learned_overrides.yaml loader
+│   ├── agent/
+│   │   ├── sports_agent.py     # Lightweight tool-calling Admin DM agent (inspect, news, 1-tap stage)
+│   │   ├── news_guard.py       # Pre-Match News, UEFA rotation & Ice Hockey starting-goalie guard
+│   │   ├── knowledge_store.py  # Persistent plain-Markdown league intelligence & lessons store
+│   │   ├── overrides.py        # Bounded persistent config mutations + snapshot rollback manager
+│   │   ├── backtest_probe.py   # Deterministic 60/40 chronological walk-forward OOS probe
+│   │   └── weekly_learner.py   # Harness²-Lite Sunday recursive Propose -> Probe -> Approve loop
 │   ├── db/
-│   │   ├── models.py           # SQLite WAL ORM tables (Matches, OddsSnapshots, PublishedPicks)
-│   │   └── repository.py       # Queries, migrations, Dual 1,000 weekly bankroll simulator
+│   │   ├── models.py           # SQLite WAL ORM tables (Matches, OddsSnapshots, PublishedPicks + CLV)
+│   │   └── repository.py       # Queries, migrations, CLV metrics, Dual 1,000 weekly bankroll simulator
 │   ├── ingest/
-│   │   ├── football_data_uk.py # 19+ European soccer CSV feeds (HT/FT, shots, corners, cards)
-│   │   ├── open_feeds.py       # OpenLigaDB, AHL HockeyTech, EuroLeague/EuroCup, NBA, NHL
-│   │   ├── kambi_odds.py       # Zero-key pre-match odds (1X2, DNB, O/U, Corners, Cards, Q1/1H)
+│   │   ├── football_data_uk.py # 22+ European soccer CSV feeds (incl. Eredivisie, Scottish Prem, Greece)
+│   │   ├── open_feeds.py       # OpenLigaDB, AHL, Finland Liiga, Sweden SHL & Allsvenskan, EuroLeague, NBA, NHL
+│   │   ├── kambi_odds.py       # Zero-key pre-match odds (1X2, DNB, O/U, Corners, Cards, Q1/1H, Spreads)
 │   │   ├── sportybet_ng.py     # Live SportyBet 1UP (60200), 2UP (60100), Team Cards & Corners
 │   │   └── the_odds_api.py     # Optional budget-capped cross-check & open-pick score settler
 │   ├── engine/
+│   │   ├── league_intelligence.py # League DNA profiles & dynamic Season-Phase context engine
+│   │   ├── clv.py              # 15-minute pre-kickoff Closing Line Value (CLV) capture engine
 │   │   ├── context_nuances.py  # Table cutoff urgency, opponent-adjusted form, mirage & 2nd-leg vetoes
 │   │   ├── logistics.py        # Rest-hour deltas, 3-in-3 bus flags, Haversine travel km
 │   │   ├── regimes.py          # Empirical Bayes period splits, Lock/Collapse indices, Card habits
 │   │   ├── entropy.py          # Shannon entropy & Coefficient of Variation consistency gate
 │   │   ├── probability.py      # NegBinom, Dixon-Coles, Gaussian Q1/1H/Full, Two-Half Markov 1UP/2UP
-│   │   ├── trust_score.py      # 100-pt scorer, pillar floors, independent progressive ladders
-│   │   └── settlement.py       # Deterministic grading across all markets (including 1UP/2UP & Cards)
+│   │   ├── trust_score.py      # 100-pt scorer, pillar floors, derivative EV caps, progressive ladders
+│   │   └── settlement.py       # Deterministic grading across all markets (incl. 1UP/2UP, Cards, Team Totals)
 │   └── bot/
-│       ├── formatter.py        # Clean, jargon-free HTML Telegram post & recap templates
+│       ├── formatter.py        # Clean, jargon-free HTML Telegram post, preview & recap templates
 │       ├── gemini_writer.py    # Optional plain-English 2-bullet polisher with jargon guardrails
-│       ├── publisher.py        # Unified 09:00 morning pipeline (Settle -> Monday Report -> Picks)
-│       └── admin_handlers.py   # Headless DM terminal (/status, /scan, /settle, /weekly, /mode, /backup)
+│       ├── publisher.py        # Unified 09:00 morning pipeline + Pre-Match News Guard + 1-tap single post
+│       └── admin_handlers.py   # Headless DM terminal + free-text Agent chat (/scan, /ask, /learn, /rollback)
 ├── scripts/
 │   └── dryrun_scan.py          # Local terminal preview & diagnostics runner
 ├── tests/
@@ -208,8 +228,8 @@ Out of the box, **zero paid sports API subscriptions are required**:
 
 | Source | Auth Needed | Coverage & Purpose |
 | :--- | :--- | :--- |
-| **`Football-Data.co.uk`** | None | Current-season CSVs + `fixtures.csv` across 19+ European Tier-1/2/3/4 soccer divisions (`HT/FT`, shots, corners, yellow/red cards, pre-match odds). |
-| **`OpenLigaDB`** (`api.openligadb.de`) | None | Full season + cumulative period splits & goal timelines for Germany `DEL`, `DEL2`, `2. Bundesliga`, and `3. Liga`. |
+| **`Football-Data.co.uk`** | None | Current-season CSVs + `fixtures.csv` across 22+ European Tier-1/2/3/4 soccer divisions (incl. Eredivisie, Scottish Premiership, Greece Super League: `HT/FT`, shots, corners, yellow/red cards, pre-match odds). |
+| **`OpenLigaDB` + `Liiga v2` + `SHL Sports v2`** | None | Full-season schedules, scores, period splits & GPS arena coords for Germany `DEL`/`DEL2`/`2.BL`/`3.Liga`, Finland `Liiga` (544 games), Sweden `SHL` (364 games) & `HockeyAllsvenskan` (364 games). |
 | **`HockeyTech AHL`** (`lscluster.hockeytech.com`) | None | Official 1,152-game AHL regular-season schedule & scores for `3-in-3` overnight bus fatigue detection. |
 | **`InCrowd EuroLeague / EuroCup`** | None | Full-season European basketball fixtures and exact `Q1–Q4` quarter splits. |
 | **`ActionNetwork NBA` & `NHL Web API`** | None | Cloud-VPS-compatible `NBA` `Q1` / `1H` / Full-Game scores & period odds + `NHL` scores & Shots on Goal (`SOG`). |
@@ -267,19 +287,23 @@ uv run python -m src.main
 
 ## 8. Headless Telegram Admin Commands (No Web UI Needed)
 
-Open a private chat with your bot from your `TELEGRAM_ADMIN_ID` account and press **Start**. Non-admin users only see a welcome link to your public channel.
+Open a private chat with your bot from your `TELEGRAM_ADMIN_ID` account and type **`/`** — Telegram pops up the full private admin command menu automatically (non-admin users only see `/start` and `/help`).
 
 | Command | Description |
 | :--- | :--- |
-| `/help` | Shows active timezone schedule, publish mode, and command reference. |
+| `/scan` | Runs an immediate multi-sport data & odds sync + Pre-Match News Guard + previews qualifying picks & held-back matches with 1-tap approval. |
+| `/ask` | Chat with the Sports Strategist Agent *(or just send any normal DM message without `/ask`!)* to inspect matches, check team news/goalies, or stage any held-back/custom pick with 1-tap posting. |
 | `/status` | Displays container uptime, SQLite WAL match count, DB size, API budget health, and last sync/scan timestamps. |
-| `/scan` | Runs an immediate multi-sport data & odds sync + previews qualifying Main Picks & SportyBet `1UP/2UP` Specials with a 1-tap **`✅ Approve & Post to Channel`** button. |
 | `/settle` | Syncs latest final scores and grades any open published picks on demand. |
 | `/weekly` | Displays this week's live **Dual `1,000` Bankroll Simulation** (`/weekly last` shows last week's completed scorecard). |
-| `/stats` | Displays `7-Day`, `30-Day`, and `All-Time` win rates and sport-by-sport breakdowns. |
-| `/mode` | One-tap toggle between `AUTO` (hands-off daily morning posting), `REVIEW` (sends draft to Admin DM for 1-tap approval), and `PAUSED`. |
+| `/stats` | Displays `7-Day`, `30-Day`, and `All-Time` win rates, **Closing Line Value (CLV%)**, and sport-by-sport breakdowns. |
+| `/learn` | Runs the Harness²-Lite performance & 60/40 walk-forward backtest probe on demand and sends 1-tap verified proposals. |
+| `/rollback` | Reverts the last applied learned override back to the previous snapshot cleanly. |
+| `/mode` | One-tap toggle between `AUTO`, `REVIEW`, and `PAUSED`. |
 | `/leagues` | Lists all configured Non-Major (`80%`) and Major (`20%`) leagues or toggles any league live (`/leagues <league_id>`). |
 | `/backup` | Creates a live WAL-safe compressed `.db.gz` database snapshot and sends it directly into your Telegram DM. |
+| `/clear` | Resets the Admin DM agent's conversation history. |
+| `/help` | Shows active timezone schedule, publish mode, and command reference. |
 
 ---
 

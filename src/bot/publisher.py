@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.agent.knowledge_store import KnowledgeStore
+from src.agent.news_guard import run_news_guard_batch
 from src.bot.formatter import (
     format_candidate_preview,
     format_channel_picks_post,
@@ -56,6 +58,44 @@ def get_bankroll_params(thresholds: dict[str, Any]) -> tuple[float, float, float
         float(b_cfg.get("max_daily_fraction", b_cfg.get("daily_risk_fraction", 0.20))),
         float(b_cfg.get("max_per_game_fraction", 0.08)),
         float(b_cfg.get("two_game_daily_fraction", 0.14)),
+    )
+
+
+def build_single_pick_keyboard(pick_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Post This Pick to Channel", callback_data=f"post_single_pick:{pick_id}"),
+                InlineKeyboardButton(text="❌ Discard", callback_data=f"discard_single_pick:{pick_id}"),
+            ]
+        ]
+    )
+
+
+async def publish_single_pick_to_channel(
+    bot: Bot,
+    repo: Repository,
+    settings: Settings,
+    pick_id: int,
+) -> tuple[bool, str]:
+    pick = repo.get_pick_by_id(pick_id)
+    if not pick:
+        return (False, f"Pick #{pick_id} was not found.")
+    if pick.status == "published":
+        return (False, f"Pick #{pick_id} ({pick.home_team} vs {pick.away_team}) was already published.")
+
+    post_html = format_channel_picks_post(pick.pick_date, [pick], None, None, settings.bot_timezone)
+    msg = await bot.send_message(
+        chat_id=settings.telegram_channel_id,
+        text=post_html,
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+    repo.mark_picks_published([pick.id], msg.message_id)
+    return (
+        True,
+        f"✅ Posted <b>{pick.home_team} vs {pick.away_team} — {pick.market_label} @ {pick.odds_decimal:.2f}</b> "
+        f"to {settings.telegram_channel_username} (msg #{msg.message_id}). Settlement & CLV tracking are active.",
     )
 
 
@@ -239,14 +279,67 @@ async def execute_morning_pipeline(
 
     # 4. Evaluate today's new predictions
     singles, sporty_specials, double_pair, traps = evaluate_upcoming_slate(repo, leagues, thresholds, horizon_hours=26)
+
+    # 4b. Pre-Match News & Rotation Guard (runs ONLY on finalists & top held-back traps)
+    news_verdicts: dict[str, Any] = {}
+    vetoed_notes: list[str] = []
+    step_down_notes: list[str] = []
+    if settings.gemini_api_key and (singles or sporty_specials or traps):
+        k_store = KnowledgeStore(settings.abs_database_path.parent / "knowledge")
+        guard_batch = [*singles, *sporty_specials, *traps[:5]]
+        lg_notes = {c.match.league_id: k_store.read_league_notes(c.match.league_id) for c in guard_batch}
+        news_verdicts = await run_news_guard_batch(
+            guard_batch,
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            league_notes_map=lg_notes,
+        )
+
+        def _filter_by_news(items: list[Any]) -> list[Any]:
+            kept = []
+            for c in items:
+                k = f"{c.match.match_key}:{c.market_code}:{c.selection}:{c.line}"
+                nv = news_verdicts.get(k)
+                if nv and nv.verdict == "VETO":
+                    vetoed_notes.append(
+                        f"• <b>{c.match.home_team} vs {c.match.away_team}</b> ({c.market_label} @ {c.odds_decimal:.2f}): "
+                        f"{nv.note or 'Material injury/rotation risk detected.'}"
+                    )
+                    continue
+                if nv and nv.verdict == "STEP_DOWN":
+                    sugg = f" → Safer idea: <b>{nv.safer_suggestion}</b>" if nv.safer_suggestion else ""
+                    step_down_notes.append(
+                        f"• <b>{c.match.home_team} vs {c.match.away_team}</b> ({c.market_label}): "
+                        f"{nv.note}{sugg}"
+                    )
+                kept.append(c)
+            return kept
+
+        singles = _filter_by_news(singles)
+        sporty_specials = _filter_by_news(sporty_specials)
+
     all_to_enrich = [*singles, *sporty_specials]
     if all_to_enrich and settings.gemini_api_key:
         await enrich_candidates_with_gemini(all_to_enrich, settings.gemini_api_key, settings.gemini_model)
 
     repo.set_state("last_scan_utc", datetime.now(ZoneInfo("UTC")).isoformat())
 
+    if vetoed_notes or step_down_notes:
+        g_lines = ["📰 <b>PRE-MATCH NEWS GUARD REPORT</b>"]
+        if vetoed_notes:
+            g_lines.append("\n🛑 <b>Auto-Vetoed (Held from Channel):</b>")
+            g_lines.extend(vetoed_notes)
+        if step_down_notes:
+            g_lines.append("\n⚡ <b>Step-Down Advisories:</b>")
+            g_lines.extend(step_down_notes)
+        g_lines.append("\n<i>💬 Reply here to inspect options or ask me to stage any game for the channel.</i>")
+        try:
+            await bot.send_message(chat_id=settings.telegram_admin_id, text="\n".join(g_lines), parse_mode="HTML")
+        except Exception:
+            pass
+
     if traps:
-        preview_traps = format_candidate_preview([], [], None, traps, settings.bot_timezone)
+        preview_traps = format_candidate_preview([], [], None, traps, settings.bot_timezone, news_verdicts=news_verdicts)
         try:
             await bot.send_message(chat_id=settings.telegram_admin_id, text=preview_traps, parse_mode="HTML")
         except Exception:

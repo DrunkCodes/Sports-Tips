@@ -81,7 +81,10 @@ def build_league_priors(sport: str, matches: list[MatchRecord]) -> LeaguePriors:
             "soccer": (1.45, 1.15, 2.60, 1.65, 1.75, 0.58, 5.4, 4.3),
             "hockey": (3.15, 2.85, 6.00, 2.35, 2.55, 0.42, 0.0, 0.0),
             "basketball": (78.0, 74.5, 152.5, 16.5, 12.5, 0.11, 0.0, 0.0),
-        }[sport]
+            "handball": (29.5, 27.5, 57.0, 6.8, 5.2, 0.12, 0.0, 0.0),
+            "volleyball": (1.95, 1.75, 3.70, 0.78, 2.25, 0.21, 0.0, 0.0),
+            "tennis": (1.15, 1.15, 2.30, 0.48, 1.70, 0.22, 0.0, 0.0),
+        }.get(sport, (1.45, 1.15, 2.60, 1.65, 1.75, 0.58, 0.0, 0.0))
         return LeaguePriors(sport, 0, *defaults)
 
     hs = [float(m.home_score or 0) for m in matches]
@@ -127,14 +130,15 @@ def build_league_priors(sport: str, matches: list[MatchRecord]) -> LeaguePriors:
     h1_t_std = statistics.pstdev(x[0] + x[1] for x in h1_pairs) if len(h1_pairs) > 4 else max(8.5, t_std * 0.68)
     h1_m_std = statistics.pstdev(x[0] - x[1] for x in h1_pairs) if len(h1_pairs) > 4 else max(6.5, m_std * 0.68)
 
+    std_floor = 0.35 if sport in ("tennis", "volleyball") else 1.2
     return LeaguePriors(
         sport=sport,
         total_games=len(matches),
         home_scored_avg=h_avg,
         away_scored_avg=a_avg,
         total_avg=t_avg,
-        total_std=max(1.2, t_std),
-        margin_std=max(1.2, m_std),
+        total_std=max(std_floor, t_std),
+        margin_std=max(std_floor, m_std),
         median_team_cv=med_cv,
         home_corners_avg=hc_avg,
         away_corners_avg=ac_avg,
@@ -172,6 +176,33 @@ def compute_team_tiers(matches: list[MatchRecord]) -> dict[str, tuple[float, int
     return out
 
 
+def _infer_tennis_surface(venue_name: str | None) -> str | None:
+    if not venue_name:
+        return None
+    v = venue_name.lower()
+    if any(k in v for k in (
+        "clay", "roland garros", "french open", "madrid", "rome", "monte carlo", "barcelona",
+        "buenos aires", "rio", "munich", "stuttgart", "hamburg", "bastad", "gstaad", "kitzbuhel",
+        "umag", "bucharest", "marrakech", "houston", "charleston", "strasbourg", "rabat", "geneva",
+        "lyon", "estoril", "cordoba", "santiago", "palermo", "lausanne",
+    )):
+        return "clay"
+    if any(k in v for k in (
+        "grass", "wimbledon", "halle", "queen", "eastbourne", "mallorca", "hertogenbosch",
+        "berlin", "bad homburg", "nottingham", "birmingham", "newport",
+    )):
+        return "grass"
+    if any(k in v for k in (
+        "hard", "australian open", "us open", "indian wells", "miami", "cincinnati", "toronto",
+        "montreal", "shanghai", "beijing", "tokyo", "vienna", "basel", "paris", "dubai", "doha",
+        "rotterdam", "dallas", "delray", "acapulco", "brisbane", "adelaide", "auckland", "metz",
+        "stockholm", "antwerp", "wuhan", "seoul", "osaka", "ningbo", "guangzhou", "hong kong",
+        "washington", "winston", "san diego", "monterrey", "merida", "abu dhabi", "linz", "cluj",
+    )):
+        return "hard"
+    return None
+
+
 def profile_team_in_regime(
     team_canonical: str,
     is_home_regime: bool,
@@ -179,20 +210,34 @@ def profile_team_in_regime(
     matches: list[MatchRecord],
     team_tiers: dict[str, tuple[float, int]],
     shrinkage_k: float = 4.0,
+    target_venue: str | None = None,
 ) -> TeamRegimeProfile:
     all_team_matches = [
         m for m in matches
         if (m.home_canonical == team_canonical or m.away_canonical == team_canonical)
         and m.home_score is not None and m.away_score is not None
     ]
-    regime_matches = [
-        m for m in all_team_matches
-        if (m.home_canonical == team_canonical if is_home_regime else m.away_canonical == team_canonical)
-    ]
+    if priors.sport == "tennis":
+        # Tennis is neutral-court: NEVER split by home/away! Filter by Surface Regime when >= 5 surface matches exist.
+        surf = _infer_tennis_surface(target_venue)
+        if surf:
+            surf_matches = [m for m in all_team_matches if (m.venue_name or "").lower().startswith(surf)]
+            regime_matches = surf_matches if len(surf_matches) >= 5 else all_team_matches
+        else:
+            regime_matches = all_team_matches
+    else:
+        regime_matches = [
+            m for m in all_team_matches
+            if (m.home_canonical == team_canonical if is_home_regime else m.away_canonical == team_canonical)
+        ]
 
     gd, tier = team_tiers.get(team_canonical, (0.0, 2))
-    prior_for = priors.home_scored_avg if is_home_regime else priors.away_scored_avg
-    prior_against = priors.away_scored_avg if is_home_regime else priors.home_scored_avg
+    if priors.sport == "tennis":
+        prior_for = (priors.home_scored_avg + priors.away_scored_avg) / 2.0
+        prior_against = prior_for
+    else:
+        prior_for = priors.home_scored_avg if is_home_regime else priors.away_scored_avg
+        prior_against = priors.away_scored_avg if is_home_regime else priors.home_scored_avg
 
     # Use strictly regime-split games if >=4 exist, else blend with all_team_matches
     sample = regime_matches if len(regime_matches) >= 4 else all_team_matches
@@ -259,6 +304,35 @@ def profile_team_in_regime(
                 win_or_draw_hits += 1
                 if not m.went_overtime:
                     win_reg_hits += 1
+        elif priors.sport == "handball":
+            if (gf + ga) < std_under_line:
+                under_hits += 1
+            if gf >= ga:
+                win_or_draw_hits += 1
+            if gf > ga:
+                win_reg_hits += 1
+        elif priors.sport == "volleyball":
+            if (gf + ga) <= 3:
+                under_hits += 1
+            if gf >= 2:
+                win_or_draw_hits += 1  # Won >= 2 sets (+1.5 sets cover!)
+            if gf > ga:
+                win_reg_hits += 1
+                if ga <= 1:
+                    over15_hits += 1   # Won 3-0 or 3-1 (-1.5 sets cover!)
+            if gf == 0:
+                blanks += 1
+        elif priors.sport == "tennis":
+            if (gf + ga) <= 2:
+                under_hits += 1
+            if gf >= 1:
+                win_or_draw_hits += 1  # Won >= 1 set (+1.5 sets cover!)
+            if gf > ga:
+                win_reg_hits += 1
+                if ga == 0:
+                    over15_hits += 1   # Straight-sets win (-1.5 sets cover!)
+            if gf == 0:
+                blanks += 1
         else:  # Basketball
             if (gf + ga) < std_under_line:
                 under_hits += 1

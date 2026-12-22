@@ -548,14 +548,17 @@ def test_kambi_nba_betoffers_do_not_overwrite_moneyline_and_filter_youth_women(t
     )
     assert _match_kambi_league(
         {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Everton U21", "awayName": "West Brom U21"},
+        "soccer",
         [epl],
     ) is None
     assert _match_kambi_league(
         {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Chelsea (W)", "awayName": "Arsenal (W)"},
+        "soccer",
         [epl],
     ) is None
     assert _match_kambi_league(
         {"group": "Premier League", "path": [{"englishName": "England"}], "homeName": "Chelsea", "awayName": "Aston Villa"},
+        "soccer",
         [epl],
     ) is epl
 
@@ -839,3 +842,136 @@ def test_phase3_harness_walk_forward_probe_overrides_and_rollback(tmp_path: Path
     assert ok_rb
     reverted_t = load_thresholds_config(data_dir=tmp_path)
     assert reverted_t["scoring"]["min_publish_trust_score"] == base_thresholds["scoring"]["min_publish_trust_score"]
+
+
+def test_tier1_expansion_tennis_handball_volleyball(tmp_path: Path) -> None:
+    from src.config import load_leagues_config
+    from src.engine.logistics import TeamLogistics
+    from src.engine.probability import (
+        simulate_handball_probabilities,
+        simulate_tennis_probabilities,
+        simulate_volleyball_probabilities,
+    )
+    from src.engine.regimes import TeamRegimeProfile, build_league_priors
+    from src.ingest.kambi_odds import _match_kambi_league, _parse_kambi_bet_offers
+    from src.ingest.tier1_sports_feeds import _infer_polish_season_dt
+    from src.utils.team_matching import canonical_team_name
+
+    # 1. All 4 Tier-1 expansion leagues load cleanly
+    leagues = load_leagues_config()
+    by_id = {lg.id: lg for lg in leagues}
+    for lid in ("atp_tour", "wta_tour", "den_herreligaen", "pol_plusliga"):
+        assert lid in by_id and by_id[lid].enabled
+
+    # 2. Cross-provider Tennis player canonicalization (tennis-data.co.uk vs Kambi)
+    assert canonical_team_name("De Minaur A.", sport="tennis") == "de minaur a"
+    assert canonical_team_name("De Minaur, Alex", sport="tennis") == "de minaur a"
+    assert canonical_team_name("Alex de Minaur", sport="tennis") == "de minaur a"
+    assert canonical_team_name("Tiafoe F.", sport="tennis") == canonical_team_name("Frances Tiafoe", sport="tennis")
+    assert canonical_team_name("Struff J.-L.", sport="tennis") == canonical_team_name("Jan-Lennard Struff", sport="tennis")
+
+    # 3. Kambi Tennis matching allows WTA, skips doubles & ITF/Challenger; parses Set Handicap & Total Games
+    tennis_lgs = [by_id["atp_tour"], by_id["wta_tour"]]
+    assert _match_kambi_league(
+        {"group": "WTA Madrid", "path": [{"englishName": "Tennis"}, {"englishName": "WTA"}], "homeName": "Swiatek, Iga", "awayName": "Sabalenka, Aryna"},
+        "tennis",
+        tennis_lgs,
+    ) is by_id["wta_tour"]
+    assert _match_kambi_league(
+        {"group": "ATP Doubles", "path": [{"englishName": "Tennis"}, {"englishName": "ATP"}], "homeName": "Alcaraz/Nadal", "awayName": "Sinner/Berrettini"},
+        "tennis",
+        tennis_lgs,
+    ) is None
+    assert _match_kambi_league(
+        {"group": "ITF M15 Antalya", "path": [{"englishName": "Tennis"}, {"englishName": "ITF Men"}], "homeName": "Smith, John", "awayName": "Doe, Jane"},
+        "tennis",
+        tennis_lgs,
+    ) is None
+
+    repo = Repository(tmp_path / "tier1_test.db")
+    t_offers = [
+        {
+            "criterion": {"englishLabel": "Match Odds"},
+            "betOfferType": {"englishName": "Match"},
+            "outcomes": [
+                {"type": "OT_ONE", "status": "OPEN", "odds": 1550},
+                {"type": "OT_TWO", "status": "OPEN", "odds": 2550},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Set Handicap"},
+            "betOfferType": {"englishName": "Handicap"},
+            "outcomes": [
+                {"type": "OT_ONE", "status": "OPEN", "line": -1500, "odds": 2300},
+                {"type": "OT_TWO", "status": "OPEN", "line": 1500, "odds": 1620},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Games"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 22500, "odds": 1880},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 22500, "odds": 1920},
+            ],
+        },
+    ]
+    assert _parse_kambi_bet_offers(repo, "atp_m1", "tennis", t_offers) == 6
+    t_odds = {(o.market_code, o.selection, o.line): o.odds_decimal for o in repo.get_odds_for_match("atp_m1")}
+    assert t_odds[("set_spread", "home", -1.5)] == 2.30
+    assert t_odds[("set_spread", "away", 1.5)] == 1.62
+    assert t_odds[("total", "over", 22.5)] == 1.88
+
+    # 4. Neutral-court Tennis swapped-order settlement merge in Repository.upsert_match
+    ko = datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)
+    sched = repo.upsert_match({
+        "sport": "tennis", "league_id": "atp_tour", "league_name": "ATP Tour Tennis",
+        "tier": "non_major", "kickoff_utc": ko, "status": "scheduled",
+        "home_team": "Sinner, Jannik", "away_team": "Tiafoe, Frances", "source": "kambi_schedule",
+    })
+    # tennis-data.co.uk later arrives with swapped home/away order (Tiafoe lost 0-2, games 7-12)
+    merged = repo.upsert_match({
+        "sport": "tennis", "league_id": "atp_tour", "league_name": "ATP Tour Tennis",
+        "tier": "non_major", "kickoff_utc": ko, "status": "completed",
+        "home_team": "Tiafoe F.", "away_team": "Sinner J.",
+        "home_score": 0, "away_score": 2, "home_p1": 7, "away_p1": 12, "source": "tennis_data_uk",
+    })
+    assert merged.match_key == sched.match_key
+    assert merged.home_score == 2 and merged.away_score == 0
+    assert merged.home_p1 == 12 and merged.away_p1 == 7
+
+    # 5. Grade Tennis set_spread (-1.5) & total games (Under 21.5 -> 12+7=19 WIN)
+    p_set = PublishedPick(
+        pick_date="2026-12-22", match_key=merged.match_key, sport="tennis", league_id="atp_tour",
+        league_name="ATP Tour Tennis", tier="non_major", kickoff_utc=ko, home_team="Sinner, Jannik", away_team="Tiafoe, Frances",
+        market_label="Sinner -1.5 Sets", market_code="set_spread", selection="home", line=-1.5,
+        odds_decimal=2.10, min_playable_odds=1.80, fair_prob=0.55, market_prob=0.45,
+        ev_percent=15.5, trust_score=78, consistency_score=26, catalyst_score=26, value_score=26,
+        stake_units=1.0, tier_label="High Confidence",
+    )
+    assert grade_pick_against_match(p_set, merged)[0] == "WIN"  # type: ignore[index]
+    p_set.market_code, p_set.selection, p_set.line = "total", "under", 21.5
+    assert grade_pick_against_match(p_set, merged)[0] == "WIN"  # type: ignore[index]
+
+    # 6. Polish PlusLiga date inference & all 3 probability models produce valid calibrated probabilities
+    dt_pl = _infer_polish_season_dt("niedziela, 13 gru, 15:00", datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert dt_pl is not None and dt_pl.year == 2026 and dt_pl.month == 12 and dt_pl.day == 13
+
+    log_fresh = TeamLogistics(rest_hours=96.0, games_in_3d=1, games_in_4d=1, games_in_7d=1, consecutive_away=0, travel_km_7d=0.0, is_back_to_back=False, is_3_in_3_bus=False, fatigue_index=0.0)
+    log_tired = TeamLogistics(rest_hours=20.0, games_in_3d=2, games_in_4d=3, games_in_7d=4, consecutive_away=2, travel_km_7d=400.0, is_back_to_back=True, is_3_in_3_bus=False, fatigue_index=0.45)
+
+    def _prof(sc: float, con: float, h1s: float = 12.0, h1c: float = 10.0) -> TeamRegimeProfile:
+        return TeamRegimeProfile(
+            team_canonical="x", total_games=14, regime_games=10, strength_diff_per_game=sc - con, tier_rank=1,
+            scored_shrunk=sc, conceded_shrunk=con, total_cv=0.14, lock_index=0.4, late_collapse_index=1.0,
+            blank_rate=0.1, over15_scored_rate=0.65, under_regime_rate=0.45, win_or_draw_rate=0.80, win_reg_rate=0.72,
+            corners_for_shrunk=0.0, corners_against_shrunk=0.0, hot_shooting_z=0.0, h1_scored_shrunk=h1s, h1_conceded_shrunk=h1c,
+        )
+
+    hb = simulate_handball_probabilities(build_league_priors("handball", []), _prof(32.0, 26.5), _prof(26.0, 30.5), log_fresh, log_tired)
+    assert 0.65 < hb["p_home_dnb"] < 0.99 and abs((hb["p_home_1x2"] + hb["p_draw_1x2"] + hb["p_away_1x2"]) - 1.0) < 1e-4
+
+    vb = simulate_volleyball_probabilities(build_league_priors("volleyball", []), _prof(2.5, 1.1), _prof(1.2, 2.3), log_fresh, log_tired)
+    assert vb["p_home_ml"] > 0.70 and vb["p_home_plus15"] > vb["p_home_ml"] > vb["p_home_minus15"]
+
+    tn = simulate_tennis_probabilities(build_league_priors("tennis", []), _prof(1.7, 0.6, 13.0, 8.5), _prof(0.9, 1.4, 9.5, 12.0), log_fresh, log_tired)
+    assert tn["p_home_ml"] > 0.65 and tn["p_home_plus15"] > tn["p_home_ml"] > tn["p_home_minus15"]

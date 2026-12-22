@@ -6,7 +6,7 @@
 [![Zero Paid APIs](https://img.shields.io/badge/Data%20Feeds-%240%20Zero--Key%20Stack-2EA043)](#zero-key-free-data--odds-architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Sports-Tips** is an open-source, self-hosted, headless **Telegram sports prediction bot** covering **Soccer (Football), Basketball (NBA, EuroLeague, EuroCup), and Ice Hockey (AHL, DEL, DEL2, NHL)**.
+**Sports-Tips** is an open-source, self-hosted, headless **Telegram sports prediction bot** covering **Soccer (Football), Basketball (NBA, EuroLeague, EuroCup), Ice Hockey (AHL, DEL, DEL2, Liiga, SHL, HockeyAllsvenskan, NHL), Tennis (ATP & WTA Tour), European Handball (Denmark Herreligaen), and Volleyball (Poland PlusLiga)**.
 
 Unlike generic sports prediction scripts that blindly average a team's last 5 match scores—falling for lucky streaks and recreating the bookmaker's own automated line—**Sports-Tips** models **context-split behavioral regimes, table cutoff psychology, opponent-adjusted shot/quarter dominance, card-discipline habits, biological travel/rest fatigue, and Two-Half Absorbing Markov Chains for `1UP` / `2UP` early payouts**.
 
@@ -87,6 +87,9 @@ Before every scan, the engine reconstructs live league standings and measures ex
 | **Main — Soccer** *(Tier-2/3 & Major)* | `Draw No Bet`, `Win or Draw (1X)`, `Home Over 1.5 Team Goals`, `Handicap (-0.25/-0.5/-0.75)`, `Under 2.5 Goals`, `BTTS - No`, `Total Corners O/U`, `Home Team Corners Over`, `Total Bookings O/U`, `Home/Away Team Bookings Over` | Overdispersed Negative Binomial + Dixon-Coles ($\rho$) Low-Score Adjustment |
 | **Main — Ice Hockey** *(AHL, DEL2, DEL, Liiga, SHL, NHL)* | `Home Win in Regular Time (1X2)`, `Home Win Including OT (DNB/ML)`, `Over / Under 5.0–6.0 Total Goals` | Bivariate Negative Binomial + `3-in-3` Overnight Bus & Rest-Cliff Modifiers |
 | **Main — Basketball** *(NBA, EuroLeague, EuroCup)* | `1st Quarter Total Points O/U`, `1st Half Total Points O/U`, `1st Half Spread`, `Full-Game Total Points O/U`, `Full-Game Spread & Moneyline` | Gaussian Tempo $\times$ Efficiency Decomposition (Quarter/Half splits avoid 4Q garbage time & late foul parades) |
+| **Main — Tennis** *(ATP & WTA Tour)* | `Match Odds (Moneyline)`, `To Win a Set (+1.5 Sets)`, `Straight Sets (-1.5 Sets)` | Neutral-Court Surface- & Fatigue-Aware Best-of-3 Set Binomial/Markov Model (Zero artificial home bias) |
+| **Main — Handball** *(Denmark Herreligaen)* | `Draw No Bet`, `Match Winner (1X2)`, `Goal Handicap (Spread)`, `Total Goals O/U` | Low-Variance (~57 goals/game) Continuity-Corrected Gaussian Margin & Total Model |
+| **Main — Volleyball** *(Poland PlusLiga)* | `Match Odds (Moneyline)`, `Set Handicap (-1.5 / +1.5 Sets)` | Exact Best-of-5 Set Binomial/Markov Distribution (`3-0` .. `0-3`) + FIVB 3-2-1-0 Table Urgency |
 | **Dedicated Section — SportyBet Early Payout** *(Soccer)* | `Home 1UP (Win if 1 Goal Ahead)`, `Away 1UP (Win if 1 Goal Ahead)`, `Home 2UP (Win if 2 Goals Ahead or FT Win)` | 90-Step Two-Half (`1'–45'` vs `46'–90'`) Absorbing Markov Chain + Anti-`0–0` Tempo Filter |
 
 ---

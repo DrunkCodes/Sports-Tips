@@ -55,6 +55,9 @@ def build_league_standings(
     Reconstruct exact live league standings and psychological urgency zones
     strictly from regular-season completed matches before target kickoff.
     """
+    if lg.sport == "tennis":
+        return {}
+
     reg_matches = [
         m for m in completed_matches
         if getattr(m, "competition_phase", "regular_season") == "regular_season"
@@ -104,6 +107,32 @@ def build_league_standings(
                 else:
                     a_st["Pts"] += (3 if is_euro_hockey else 2)
                     a_st["RW"] += 1
+        elif lg.sport == "handball":
+            if hs > as_:
+                h_st["Pts"] += 2
+                h_st["RW"] += 1
+            elif as_ > hs:
+                a_st["Pts"] += 2
+                a_st["RW"] += 1
+            else:
+                h_st["Pts"] += 1
+                a_st["Pts"] += 1
+        elif lg.sport == "volleyball":
+            # FIVB / PlusLiga 3-2-1-0 points system (3-0/3-1 = 3pts; 3-2 = 2pts winner / 1pt loser)
+            if hs > as_:
+                if as_ <= 1:
+                    h_st["Pts"] += 3
+                    h_st["RW"] += 1
+                else:
+                    h_st["Pts"] += 2
+                    a_st["Pts"] += 1
+            elif as_ > hs:
+                if hs <= 1:
+                    a_st["Pts"] += 3
+                    a_st["RW"] += 1
+                else:
+                    a_st["Pts"] += 2
+                    h_st["Pts"] += 1
         else:  # Basketball
             if hs > as_:
                 h_st["Pts"] += 2
@@ -136,8 +165,8 @@ def build_league_standings(
     rel_safe_idx = max(0, n_teams - lg.relegation_spots - 1) if (lg.has_relegation and lg.relegation_spots > 0) else (n_teams - 1)
     rel_safe_pts = stats[ranked[rel_safe_idx]]["Pts"]
 
-    # Scale point thresholds by sport point system (3 pts/win in Soccer/EuroHockey vs 2 pts/win in NA Hockey/Basketball)
-    one_win_pts = 3 if (lg.sport == "soccer" or is_euro_hockey) else 2
+    # Scale point thresholds by sport point system (3 pts/win in Soccer/EuroHockey/Volleyball vs 2 pts/win in NA Hockey/Basketball/Handball)
+    one_win_pts = 3 if (lg.sport in ("soccer", "volleyball") or is_euro_hockey) else 2
 
     out: dict[str, TeamStanding] = {}
     for idx, team_c in enumerate(ranked):
@@ -361,8 +390,8 @@ def analyze_recent_process(
             if last_sh <= 0.35:
                 tax += 0.18  # Exhausting 90-minute defensive siege in previous game!
 
-        if last_m.went_overtime and days_since <= 3.5:
-            tax += 0.16
+        if last_m.went_overtime and days_since <= (2.3 if sport == "tennis" else 3.5):
+            tax += 0.18 if sport == "tennis" else 0.16
 
         # Emotional Upset Letdown: Bottom-half team just beat a Top-30% opponent by 1 goal/tight margin
         my_st = standings.get(team_canonical)

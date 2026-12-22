@@ -42,10 +42,16 @@ def compute_daily_risk_fraction(
     return min(max_daily_fraction, max_per_game_fraction * games_count)
 
 
-def build_match_key(league_id: str, kickoff_utc: datetime, home_team: str, away_team: str) -> str:
+def build_match_key(
+    league_id: str,
+    kickoff_utc: datetime,
+    home_team: str,
+    away_team: str,
+    sport: str | None = None,
+) -> str:
     day_str = kickoff_utc.astimezone(timezone.utc).strftime("%Y-%m-%d")
-    hc = canonical_team_name(home_team).replace(" ", "_")
-    ac = canonical_team_name(away_team).replace(" ", "_")
+    hc = canonical_team_name(home_team, sport=sport).replace(" ", "_")
+    ac = canonical_team_name(away_team, sport=sport).replace(" ", "_")
     return f"{league_id}:{day_str}:{hc}_vs_{ac}"
 
 
@@ -151,12 +157,14 @@ class Repository:
         else:
             kickoff = kickoff.astimezone(timezone.utc)
 
-        hc = canonical_team_name(data["home_team"])
-        ac = canonical_team_name(data["away_team"])
-        mkey = data.get("match_key") or build_match_key(data["league_id"], kickoff, data["home_team"], data["away_team"])
+        sport = data.get("sport")
+        hc = canonical_team_name(data["home_team"], sport=sport)
+        ac = canonical_team_name(data["away_team"], sport=sport)
+        mkey = data.get("match_key") or build_match_key(data["league_id"], kickoff, data["home_team"], data["away_team"], sport=sport)
 
         with self.session() as s:
             existing = s.scalar(select(MatchRecord).where(MatchRecord.match_key == mkey))
+            swapped = False
             if not existing:
                 # Fuzzy check +/- 30 hours in same league to avoid duplicate keys from timezone/alias diffs
                 win_start = kickoff - timedelta(hours=30)
@@ -169,10 +177,21 @@ class Repository:
                     )
                 ).all()
                 for cand in candidates:
-                    matched, _ = match_fixture_pair(data["home_team"], data["away_team"], cand.home_team, cand.away_team)
+                    matched, _ = match_fixture_pair(
+                        data["home_team"], data["away_team"], cand.home_team, cand.away_team, sport=sport
+                    )
                     if matched:
                         existing = cand
                         break
+                    if sport == "tennis":
+                        # Neutral-court tennis may list players in opposite order between Kambi & tennis-data.co.uk
+                        matched_rev, _ = match_fixture_pair(
+                            data["away_team"], data["home_team"], cand.home_team, cand.away_team, sport=sport
+                        )
+                        if matched_rev:
+                            existing = cand
+                            swapped = True
+                            break
 
             if existing:
                 # Preserve non-null period splits, venues, and volume stats when merging sources
@@ -181,6 +200,16 @@ class Repository:
                     existing.status = data.get("status", existing.status)
                 if data.get("competition_phase") and data["competition_phase"] != "regular_season":
                     existing.competition_phase = data["competition_phase"]
+                merge_data = data
+                if swapped:
+                    merge_data = dict(data)
+                    for h_f, a_f in (
+                        ("home_score", "away_score"),
+                        ("home_p1", "away_p1"),
+                        ("home_p2", "away_p2"),
+                        ("home_p3", "away_p3"),
+                    ):
+                        merge_data[h_f], merge_data[a_f] = data.get(a_f), data.get(h_f)
                 for field in (
                     "venue_name", "venue_city", "venue_lat", "venue_lon",
                     "home_score", "away_score", "home_p1", "away_p1",
@@ -189,7 +218,7 @@ class Repository:
                     "home_corners", "away_corners", "home_cards", "away_cards",
                     "home_q1", "away_q1", "max_home_lead", "max_away_lead",
                 ):
-                    val = data.get(field)
+                    val = merge_data.get(field)
                     if val is not None:
                         setattr(existing, field, val)
                 if data.get("went_overtime") is not None:
@@ -263,7 +292,7 @@ class Repository:
             best: MatchRecord | None = None
             best_score = 0.0
             for cand in candidates:
-                matched, score = match_fixture_pair(home_team, away_team, cand.home_team, cand.away_team)
+                matched, score = match_fixture_pair(home_team, away_team, cand.home_team, cand.away_team, sport=sport)
                 if matched and score > best_score:
                     best = cand
                     best_score = score

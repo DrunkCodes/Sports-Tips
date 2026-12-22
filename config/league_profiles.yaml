@@ -51,6 +51,54 @@ defaults:
     blocked_markets: []
     notes: "Standard professional basketball baseline."
 
+  tennis:
+    season_games_per_team: 50
+    early_season_rounds: 4
+    run_in_rounds_remaining: 6
+    winter_congestion: false
+    home_advantage_mult: 1.00
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.25
+    standings_urgency_mult: 0.50
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Neutral-court individual sport driven by Surface Regime (Hard/Clay/Grass) and short-rest 3-set fatigue."
+
+  handball:
+    season_games_per_team: 26
+    early_season_rounds: 6
+    run_in_rounds_remaining: 6
+    winter_congestion: false
+    home_advantage_mult: 1.06
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.18
+    standings_urgency_mult: 1.12
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Low-variance ~58-goal European indoor sport with strong home-court advantage & thin-squad fatigue."
+
+  volleyball:
+    season_games_per_team: 26
+    early_season_rounds: 6
+    run_in_rounds_remaining: 6
+    winter_congestion: false
+    home_advantage_mult: 1.05
+    tempo_mult: 1.00
+    card_strictness_mult: 1.00
+    fatigue_sensitivity_mult: 1.15
+    standings_urgency_mult: 1.12
+    top_heavy_cliff: false
+    block_under_locks: false
+    allowed_markets: []
+    blocked_markets: []
+    notes: "Best-of-5 set low-upset sport (~100+ rallies/match) where skill and fatigue dominate randomness."
+
 leagues:
   # --- MAJOR SOCCER (Ultra-sharp main lines -> focus on structural derivatives & 1UP/2UP) ---
   eng_epl:
@@ -299,3 +347,34 @@ leagues:
     fatigue_sensitivity_mult: 1.18
     standings_urgency_mult: 0.45
     notes: "82-game star-driven league; prioritize Q1/1H period splits and B2B road fatigue, dampen early-season standings."
+
+  # --- TIER-1 EXPANSION: TENNIS, HANDBALL, VOLLEYBALL ---
+  atp_tour:
+    season_games_per_team: 55
+    home_advantage_mult: 1.00
+    fatigue_sensitivity_mult: 1.25
+    notes: "ATP Tour: Surface specialization (Clay vs Indoor/Outdoor Hard vs Grass) + previous-day 3-set grind fatigue."
+
+  wta_tour:
+    season_games_per_team: 55
+    home_advantage_mult: 1.00
+    fatigue_sensitivity_mult: 1.28
+    notes: "WTA Tour: Higher break-of-serve variance; prioritize +1.5 Set Handicaps and surface/rest mismatches."
+
+  den_herreligaen:
+    season_games_per_team: 26
+    early_season_rounds: 6
+    run_in_rounds_remaining: 6
+    home_advantage_mult: 1.07
+    fatigue_sensitivity_mult: 1.20
+    standings_urgency_mult: 1.15
+    notes: "Denmark Herre Håndbold Ligaen: soft bookie Totals & Handicaps, strong home arenas, EHF Champions League hangovers."
+
+  pol_plusliga:
+    season_games_per_team: 30
+    early_season_rounds: 6
+    run_in_rounds_remaining: 7
+    home_advantage_mult: 1.06
+    fatigue_sensitivity_mult: 1.16
+    standings_urgency_mult: 1.15
+    notes: "Poland PlusLiga: elite best-of-5 men's volleyball; low upset rate, strong -1.5/+1.5 Set Handicap & ML reliability."

@@ -73,7 +73,7 @@ def load_leagues_config(path: Path | None = None) -> list[LeagueConfig]:
     cfg_path = path or (ROOT_DIR / "config" / "leagues.yaml")
     raw: dict[str, list[dict[str, Any]]] = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     leagues: list[LeagueConfig] = []
-    for sport_key in ("soccer", "hockey", "basketball"):
+    for sport_key in ("soccer", "hockey", "basketball", "tennis", "handball", "volleyball"):
         for item in raw.get(sport_key, []):
             leagues.append(LeagueConfig(**item, sport=sport_key))
     return leagues

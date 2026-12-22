@@ -14,12 +14,18 @@ SPORT_EMOJI = {
     "soccer": "⚽",
     "hockey": "🏒",
     "basketball": "🏀",
+    "tennis": "🎾",
+    "handball": "🤾",
+    "volleyball": "🏐",
 }
 
 SPORT_LABEL = {
     "soccer": "Soccer",
     "hockey": "Ice Hockey",
     "basketball": "Basketball",
+    "tennis": "Tennis",
+    "handball": "Handball",
+    "volleyball": "Volleyball",
 }
 
 NUM_BADGES = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]

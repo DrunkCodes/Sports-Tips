@@ -22,6 +22,11 @@ from src.ingest.open_feeds import (
 )
 from src.ingest.sportybet_ng import sync_sportybet_ng_early_payout_odds
 from src.ingest.the_odds_api import sync_the_odds_api_budgeted
+from src.ingest.tier1_sports_feeds import (
+    sync_danish_handball,
+    sync_polish_plusliga_volleyball,
+    sync_tennis_data_uk,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +95,15 @@ async def run_data_sync_pipeline(
             client, repo, active_leagues, days_back=espn_days_back, days_ahead=2
         )
         summary["espn"] = espn_res
+
+        tennis_cnt = await sync_tennis_data_uk(client, repo, active_leagues)
+        summary["tennis_matches"] = tennis_cnt
+
+        handball_cnt = await sync_danish_handball(client, repo, active_leagues)
+        summary["handball_matches"] = handball_cnt
+
+        volleyball_cnt = await sync_polish_plusliga_volleyball(client, repo, active_leagues)
+        summary["volleyball_matches"] = volleyball_cnt
 
         kambi_res = await sync_kambi_odds(client, repo, active_leagues)
         summary["kambi"] = kambi_res

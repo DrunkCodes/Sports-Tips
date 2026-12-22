@@ -10,6 +10,7 @@ import httpx
 from src.config import LeagueConfig
 from src.db.repository import Repository
 from src.ingest.odds_math import derive_dnb_from_1x2, devig_three_way, devig_two_way
+from src.utils.team_matching import strip_accents
 
 logger = logging.getLogger(__name__)
 
@@ -19,19 +20,34 @@ KAMBI_SPORT_ENDPOINTS = {
     "soccer": "football",
     "hockey": "ice_hockey",
     "basketball": "basketball",
+    "tennis": "tennis",
+    "handball": "handball",
+    "volleyball": "volleyball",
 }
 
 
-def _match_kambi_league(event_obj: dict[str, Any], sport_leagues: list[LeagueConfig]) -> LeagueConfig | None:
-    group = str(event_obj.get("group") or "").strip().lower()
-    path_names = [str(p.get("englishName") or "").strip().lower() for p in (event_obj.get("path") or [])]
+def _match_kambi_league(event_obj: dict[str, Any], sport: str, sport_leagues: list[LeagueConfig]) -> LeagueConfig | None:
+    group = strip_accents(str(event_obj.get("group") or "")).strip().lower()
+    path_names = [strip_accents(str(p.get("englishName") or "")).strip().lower() for p in (event_obj.get("path") or [])]
     path_blob = " | ".join(path_names + [group])
-
-    # Ignore domestic cup competitions, women's leagues, and youth/reserve divisions
-    if any(w in group for w in ("cup", "copa", "pokal", "coupe", "trofeo", "trophy", "shield", "supercup")):
-        return None
     home_l = str(event_obj.get("homeName") or "").lower()
     away_l = str(event_obj.get("awayName") or "").lower()
+
+    # Dedicated Tennis matching: allow WTA women's tour, block doubles & low-tier ITF/Challenger/UTR
+    if sport == "tennis":
+        if "/" in home_l or "/" in away_l or "doubles" in path_blob:
+            return None
+        if any(w in path_blob for w in ("itf", "challenger", "utr", "exhibition", "junior", "125k")):
+            return None
+        if "wta" in path_blob:
+            return next((lg for lg in sport_leagues if lg.id == "wta_tour"), None)
+        if "atp" in path_blob:
+            return next((lg for lg in sport_leagues if lg.id == "atp_tour"), None)
+        return None
+
+    # Ignore domestic cup competitions, women's leagues, and youth/reserve divisions for men's team sports
+    if any(w in group for w in ("cup", "copa", "pokal", "coupe", "trofeo", "trophy", "shield", "supercup")):
+        return None
     fixture_blob = f"{path_blob} | {home_l} | {away_l}"
     if any(w in fixture_blob for w in ("(w)", "women", "frauen", "femin", "u21", "u23", "u19", "u18", "youth", "reserves", "premier league 2", "pl2")):
         return None
@@ -39,8 +55,8 @@ def _match_kambi_league(event_obj: dict[str, Any], sport_leagues: list[LeagueCon
     for lg in sport_leagues:
         if not lg.kambi_terms:
             continue
-        terms = [t.lower() for t in lg.kambi_terms]
-        country_l = lg.country.lower()
+        terms = [strip_accents(t).lower() for t in lg.kambi_terms]
+        country_l = strip_accents(lg.country).lower()
         if country_l not in ("north america", "europe", "usa"):
             if country_l not in path_blob:
                 continue
@@ -97,7 +113,7 @@ async def sync_kambi_odds(
             if kickoff < now or kickoff > horizon:
                 continue
 
-            matched_lg = _match_kambi_league(ev, sport_leagues)
+            matched_lg = _match_kambi_league(ev, sport, sport_leagues)
             db_match = repo.find_scheduled_match_for_odds(
                 sport=sport,
                 league_id=matched_lg.id if matched_lg else None,
@@ -106,7 +122,11 @@ async def sync_kambi_odds(
                 away_team=away,
             )
             if not db_match and matched_lg:
-                # Register upcoming scheduled fixture for Kambi-tracked secondary leagues (e.g. SHL, Liiga, Euro Domestic)
+                # Register upcoming scheduled fixture for Kambi-tracked secondary leagues & ATP/WTA Tour
+                venue_hint = None
+                if sport == "tennis":
+                    grp = str(ev.get("group") or "").strip()
+                    venue_hint = grp or None
                 db_match = repo.upsert_match(
                     {
                         "sport": sport,
@@ -117,6 +137,7 @@ async def sync_kambi_odds(
                         "status": "scheduled",
                         "home_team": home,
                         "away_team": away,
+                        "venue_name": venue_hint,
                         "source": "kambi_schedule",
                     }
                 )
@@ -244,16 +265,23 @@ def _parse_kambi_bet_offers(
         elif ("total cards by away team" in label or "away team total cards" in label) and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "cards_away", outcomes)
 
-        # 6. Basketball 1st Half & 1st Quarter Totals
+        # 6. Basketball & Handball 1st Half / 1st Quarter Totals
         elif sport == "basketball" and label in ("total points - 1st half", "1st half - total points") and len(outcomes) == 2:
+            saved += _save_kambi_over_under(repo, match_key, "h1_total", outcomes)
+
+        elif sport == "handball" and label in ("total goals - 1st half", "1st half - total goals") and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "h1_total", outcomes)
 
         elif sport == "basketball" and label in ("total points - quarter 1", "total points - 1st quarter", "quarter 1 - total points") and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "q1_total", outcomes)
 
-        # 7. Match Total Goals / Total Points
+        # 7. Match Total Goals / Total Points / Total Games (Tennis)
         elif label in (
-            "total goals", "total goals - regular time", "total points", "total points - including overtime"
+            "total goals",
+            "total goals - regular time",
+            "total points",
+            "total points - including overtime",
+            "total games",
         ) and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "total", outcomes)
 
@@ -271,9 +299,29 @@ def _parse_kambi_bet_offers(
                 repo.upsert_odds(match_key, "kambi", mcode_p, "away", -hline, oa, pa)
                 saved += 2
 
-        # 9. Full-Game Handicap / Spread
+        # 8b. Set Handicap (Tennis & Volleyball: -1.5 / +1.5 sets!)
+        elif sport in ("tennis", "volleyball") and label == "set handicap" and len(outcomes) == 2:
+            o_home = next((o for o in outcomes if o.get("type") == "OT_ONE"), None)
+            o_away = next((o for o in outcomes if o.get("type") == "OT_TWO"), None)
+            if o_home and o_away and o_home.get("line") is not None:
+                hline = float(o_home["line"]) / 1000.0
+                oh = float(o_home["odds"]) / 1000.0
+                oa = float(o_away["odds"]) / 1000.0
+                ph, pa = devig_two_way(oh, oa)
+                repo.upsert_odds(match_key, "kambi", "set_spread", "home", hline, oh, ph)
+                repo.upsert_odds(match_key, "kambi", "set_spread", "away", -hline, oa, pa)
+                saved += 2
+
+        # 9. Full-Game Handicap / Spread (exclude period/corner/tennis-game/volleyball-point handicaps)
         elif ("handicap" in bo_type or "handicap" in label or "point spread" in label) and "3-way" not in label and len(outcomes) == 2:
-            if "half" not in label and "period" not in label and "quarter" not in label and "corner" not in label:
+            if (
+                sport not in ("tennis", "volleyball")
+                and "half" not in label
+                and "period" not in label
+                and "quarter" not in label
+                and "corner" not in label
+                and "set" not in label
+            ):
                 o_home = next((o for o in outcomes if o.get("type") == "OT_ONE"), None)
                 o_away = next((o for o in outcomes if o.get("type") == "OT_TWO"), None)
                 if o_home and o_away and o_home.get("line") is not None:

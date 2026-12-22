@@ -30,8 +30,11 @@ from src.engine.league_intelligence import LeagueDNA, compute_season_phase, load
 from src.engine.logistics import compute_team_logistics
 from src.engine.probability import (
     simulate_basketball_probabilities,
+    simulate_handball_probabilities,
     simulate_hockey_probabilities,
     simulate_soccer_probabilities,
+    simulate_tennis_probabilities,
+    simulate_volleyball_probabilities,
 )
 from src.engine.regimes import build_league_priors, compute_team_tiers, profile_team_in_regime
 from src.engine.trust_score import _score_match_markets, evaluate_upcoming_slate
@@ -61,7 +64,7 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "sport_filter": {
                     "type": "string",
-                    "description": "Optional sport filter: 'soccer', 'hockey', or 'basketball'.",
+                    "description": "Optional sport filter: 'soccer', 'hockey', 'basketball', 'tennis', 'handball', or 'volleyball'.",
                 },
                 "league_id": {
                     "type": "string",
@@ -81,7 +84,7 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
             "properties": {
                 "sport": {
                     "type": "string",
-                    "description": "Optional sport to refresh: 'all', 'soccer', 'hockey', or 'basketball'.",
+                    "description": "Optional sport to refresh: 'all', 'soccer', 'hockey', 'basketball', 'tennis', 'handball', or 'volleyball'.",
                 }
             },
         },
@@ -191,7 +194,7 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "market_code": {
                     "type": "string",
                     "description": (
-                        "Market code: 'dnb', 'double_chance', '1x2', 'total', 'team_total_home', 'team_total_away', 'btts', 'spread', "
+                        "Market code: 'dnb', 'double_chance', '1x2', 'total', 'team_total_home', 'team_total_away', 'btts', 'spread', 'set_spread', "
                         "'corners_total', 'corners_home', 'corners_away', 'cards_total', 'cards_home', 'cards_away', '1up', '2up', "
                         "'moneyline', 'q1_total', 'h1_total', 'h1_spread'."
                     ),
@@ -414,7 +417,7 @@ class SportsAdminAgent:
         return {
             "active_leagues_by_sport": {
                 sp: [lg.id for lg in self.leagues if lg.enabled and lg.sport == sp]
-                for sp in ("soccer", "hockey", "basketball")
+                for sp in ("soccer", "hockey", "basketball", "tennis", "handball", "volleyball")
             },
             "disabled_leagues": [lg.id for lg in self.leagues if not lg.enabled],
             "scoring_thresholds": {
@@ -449,8 +452,8 @@ class SportsAdminAgent:
         dna = profiles.get(match.league_id) or LeagueDNA(league_id=match.league_id, sport=match.sport)
         season_ctx = compute_season_phase(dna, comp, now)
 
-        hp = profile_team_in_regime(match.home_canonical, True, priors, comp, tiers, season_ctx.effective_shrinkage_k)
-        ap = profile_team_in_regime(match.away_canonical, False, priors, comp, tiers, season_ctx.effective_shrinkage_k)
+        hp = profile_team_in_regime(match.home_canonical, True, priors, comp, tiers, season_ctx.effective_shrinkage_k, target_venue=match.venue_name)
+        ap = profile_team_in_regime(match.away_canonical, False, priors, comp, tiers, season_ctx.effective_shrinkage_k, target_venue=match.venue_name)
         hl = compute_team_logistics(match.home_canonical, match.sport, match.kickoff_utc, match.venue_city, False, comp)
         al = compute_team_logistics(match.away_canonical, match.sport, match.kickoff_utc, match.venue_city, True, comp)
         hproc = analyze_recent_process(match.home_canonical, True, match.sport, match.kickoff_utc, comp, standings)
@@ -486,6 +489,44 @@ class SportsAdminAgent:
                 "exp_away_goals": sim["lam_away"],
                 "p_home_reg": round(sim["p_home_1x2"], 3),
                 "p_home_ml": round(sim["p_home_dnb"], 3),
+            }
+        elif match.sport == "handball":
+            sim = simulate_handball_probabilities(
+                priors, hp, ap, hl, al, standings.get(match.home_canonical), standings.get(match.away_canonical),
+                hproc, aproc, ko, league_dna=dna, season_ctx=season_ctx,
+            )
+            proj = {
+                "exp_home_goals": sim["exp_home"],
+                "exp_away_goals": sim["exp_away"],
+                "exp_margin": sim["exp_margin"],
+                "exp_total_goals": sim["exp_total"],
+                "p_home_1x2": round(sim["p_home_1x2"], 3),
+                "p_home_dnb": round(sim["p_home_dnb"], 3),
+            }
+        elif match.sport == "volleyball":
+            sim = simulate_volleyball_probabilities(
+                priors, hp, ap, hl, al, standings.get(match.home_canonical), standings.get(match.away_canonical),
+                hproc, aproc, ko, league_dna=dna, season_ctx=season_ctx,
+            )
+            proj = {
+                "p_set_home": sim["p_set_home"],
+                "exp_total_sets": sim["exp_total_sets"],
+                "p_home_ml": round(sim["p_home_ml"], 3),
+                "p_home_minus15_sets": round(sim["p_home_minus15"], 3),
+                "p_home_plus15_sets": round(sim["p_home_plus15"], 3),
+            }
+        elif match.sport == "tennis":
+            sim = simulate_tennis_probabilities(
+                priors, hp, ap, hl, al, hproc, aproc,
+                league_dna=dna, season_ctx=season_ctx,
+            )
+            proj = {
+                "p_set_home": sim["p_set_home"],
+                "exp_total_sets": sim["exp_total_sets"],
+                "p_home_ml": round(sim["p_home_ml"], 3),
+                "p_home_minus15_sets": round(sim["p_home_minus15"], 3),
+                "p_home_plus15_sets": round(sim["p_home_plus15"], 3),
+                "p_away_plus15_sets": round(sim["p_away_plus15"], 3),
             }
         else:
             sim = simulate_basketball_probabilities(

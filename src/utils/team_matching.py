@@ -109,9 +109,55 @@ def strip_accents(text: str) -> str:
     return "".join(ch for ch in normalized if not unicodedata.combining(ch))
 
 
-def canonical_team_name(name: str) -> str:
+_TENNIS_INIT_RE = re.compile(r"^[a-z]{1,2}\.?(-[a-z]{1,2}\.?)*$")
+
+
+def canonical_tennis_player(name: str) -> str:
+    """
+    Normalizes ATP/WTA player names across `tennis-data.co.uk` ('Tiafoe F.', 'De Minaur A.', 'Struff J.-L.')
+    and Kambi ('Tiafoe, Frances', 'De Minaur, Alex', 'Frances Tiafoe') into '<surname> <first_initial>'.
+    """
     if not name:
         return ""
+    s = strip_accents(name).lower().strip()
+    if "," in s:
+        # Format: "De Minaur, Alex" or "Sinner, Jannik"
+        parts = [p.strip() for p in s.split(",", 1)]
+        surname = re.sub(r"[^a-z\s]", " ", parts[0])
+        surname = re.sub(r"\s+", " ", surname).strip()
+        first_clean = re.sub(r"[^a-z\s]", " ", parts[1]).strip()
+        first_init = first_clean[0] if first_clean else ""
+        return f"{surname} {first_init}".strip()
+
+    raw_tokens = [t for t in s.split() if t]
+    if len(raw_tokens) == 1:
+        return re.sub(r"[^a-z]", "", raw_tokens[0])
+
+    # Format: "Tiafoe F.", "De Minaur A.", "Struff J.-L.", "Zhang Zh."
+    last_tok = raw_tokens[-1]
+    if (len(last_tok) == 1 or "." in last_tok) and _TENNIS_INIT_RE.match(last_tok):
+        # Collect surname tokens (everything before trailing initials)
+        surname_toks = raw_tokens[:-1]
+        while len(surname_toks) > 1 and (len(surname_toks[-1]) == 1 or "." in surname_toks[-1]) and _TENNIS_INIT_RE.match(surname_toks[-1]):
+            last_tok = surname_toks.pop()
+        surname = re.sub(r"[^a-z\s]", " ", " ".join(surname_toks))
+        surname = re.sub(r"\s+", " ", surname).strip()
+        first_init = re.sub(r"[^a-z]", "", last_tok)[:1]
+        return f"{surname} {first_init}".strip()
+
+    # Format: "Frances Tiafoe", "Alex de Minaur", "Felix Auger-Aliassime"
+    first_clean = re.sub(r"[^a-z]", "", raw_tokens[0])
+    first_init = first_clean[:1]
+    surname = re.sub(r"[^a-z\s]", " ", " ".join(raw_tokens[1:]))
+    surname = re.sub(r"\s+", " ", surname).strip()
+    return f"{surname} {first_init}".strip()
+
+
+def canonical_team_name(name: str, sport: str | None = None) -> str:
+    if not name:
+        return ""
+    if sport == "tennis":
+        return canonical_tennis_player(name)
     s = strip_accents(name).lower().strip()
     s = s.replace("&", " and ")
     # Direct alias lookup before stripping punctuation
@@ -132,9 +178,9 @@ def canonical_team_name(name: str) -> str:
     return KNOWN_ALIASES.get(cleaned, cleaned)
 
 
-def team_similarity(name_a: str, name_b: str) -> float:
-    ca = canonical_team_name(name_a)
-    cb = canonical_team_name(name_b)
+def team_similarity(name_a: str, name_b: str, sport: str | None = None) -> float:
+    ca = canonical_team_name(name_a, sport=sport)
+    cb = canonical_team_name(name_b, sport=sport)
     if not ca or not cb:
         return 0.0
     if ca == cb:
@@ -162,9 +208,10 @@ def match_fixture_pair(
     home_b: str,
     away_b: str,
     threshold: float = 0.74,
+    sport: str | None = None,
 ) -> tuple[bool, float]:
-    sim_h = team_similarity(home_a, home_b)
-    sim_a = team_similarity(away_a, away_b)
+    sim_h = team_similarity(home_a, home_b, sport=sport)
+    sim_a = team_similarity(away_a, away_b, sport=sport)
     joint = (sim_h + sim_a) / 2.0
     is_match = (sim_h >= 0.62 and sim_a >= 0.62 and joint >= threshold)
     return is_match, joint

@@ -94,7 +94,13 @@ def grade_pick_against_match(pick: PublishedPick, match: MatchRecord) -> tuple[s
         return win() if not both_scored else loss()
 
     elif mcode == "total":
-        tot = float(hs + as_)
+        if match.sport == "tennis":
+            # Tennis Total Games is stored in home_p1/away_p1 (home_score/away_score store sets)
+            if match.home_p1 is None or match.away_p1 is None:
+                return None
+            tot = float(match.home_p1 + match.away_p1)
+        else:
+            tot = float(hs + as_)
         if tot > line:
             return win() if sel == "over" else loss()
         if tot < line:
@@ -217,6 +223,15 @@ def grade_pick_against_match(pick: PublishedPick, match: MatchRecord) -> tuple[s
 
         return None
 
+    elif mcode == "set_spread":
+        diff = float(hs - as_) if sel == "home" else float(as_ - hs)
+        adj = diff + line
+        if adj > 0:
+            return win()
+        if adj < 0:
+            return loss()
+        return push()
+
     elif mcode == "spread":
         diff = float(hs - as_) if sel == "home" else float(as_ - hs)
         # Handle Asian quarter-lines (-0.25, +0.25, -0.75, +0.75)
@@ -251,7 +266,7 @@ def settle_pending_picks(repo: Repository) -> dict[str, Any]:
         if not graded:
             continue
         res_str, prof = graded
-        ot_tag = " (OT)" if match.went_overtime else ""
+        ot_tag = " (OT)" if (match.went_overtime and match.sport in ("hockey", "basketball")) else ""
         score_str = f"{match.home_score}-{match.away_score}{ot_tag}"
         repo.update_pick_settlement(pick.id, res_str, prof, score_str)
         if not pick.is_double_only:

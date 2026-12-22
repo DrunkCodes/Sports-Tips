@@ -591,3 +591,254 @@ def simulate_basketball_probabilities(
         "prob_h1_total_over": lambda line: float(1.0 - norm.cdf(line, loc=exp_h1_tot, scale=sig_h1_tot)),
         "prob_h1_home_spread": lambda line: float(1.0 - norm.cdf(-line, loc=exp_h1_mar, scale=sig_h1_mar)),
     }
+
+
+def simulate_handball_probabilities(
+    priors: LeaguePriors,
+    home_prof: TeamRegimeProfile,
+    away_prof: TeamRegimeProfile,
+    home_log: TeamLogistics,
+    away_log: TeamLogistics,
+    home_st: TeamStanding | None = None,
+    away_st: TeamStanding | None = None,
+    home_proc: RecentProcessProfile | None = None,
+    away_proc: RecentProcessProfile | None = None,
+    ko_ctx: KnockoutContext | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
+) -> dict[str, Any]:
+    """
+    Low-variance (~57 goals/game) European Handball Gaussian margin & total model.
+    Supports 1X2, Draw No Bet, Goal Spreads, and Total Goals Over/Under.
+    """
+    base_mu_h = home_prof.scored_shrunk + (away_prof.conceded_shrunk - priors.home_scored_avg) * 0.55
+    base_mu_a = away_prof.scored_shrunk + (home_prof.conceded_shrunk - priors.away_scored_avg) * 0.55
+
+    if league_dna is not None:
+        hc_shift = (league_dna.home_advantage_mult - 1.0) * 12.0
+        base_mu_h += hc_shift * 0.5
+        base_mu_a -= hc_shift * 0.5
+        tempo = max(0.92, min(1.08, league_dna.tempo_mult))
+        base_mu_h *= tempo
+        base_mu_a *= tempo
+
+    mu_h, mu_a = base_mu_h, base_mu_a
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.0)
+    urg_scale = season_ctx.urgency_scale if season_ctx else (league_dna.standings_urgency_mult if league_dna else 1.0)
+
+    if away_log.fatigue_index > 0.18:
+        mu_a -= away_log.fatigue_index * 2.2 * min(1.25, fat_scale)
+        mu_h += away_log.fatigue_index * 0.9 * min(1.25, fat_scale)
+    if home_log.fatigue_index > 0.18:
+        mu_h -= home_log.fatigue_index * 1.9 * min(1.25, fat_scale)
+        mu_a += home_log.fatigue_index * 0.8 * min(1.25, fat_scale)
+
+    if home_proc and away_proc:
+        form_gap = home_proc.opp_adj_form - away_proc.opp_adj_form
+        shift = form_gap * 1.3
+        mu_h += shift * 0.5
+        mu_a -= shift * 0.5
+
+    if home_st and away_st:
+        mot_gap = (home_st.motivation_score - away_st.motivation_score) * urg_scale
+        if abs(mot_gap) >= 0.35:
+            mu_h += mot_gap * 0.85
+            mu_a -= mot_gap * 0.65
+
+    if ko_ctx and ko_ctx.is_knockout and not ko_ctx.must_chase_deficit:
+        mu_h -= 1.0
+        mu_a -= 1.0
+
+    # Guardrail: clamp total margin shift to ±3.8 goals
+    base_margin = base_mu_h - base_mu_a
+    raw_shift = (mu_h - mu_a) - base_margin
+    if abs(raw_shift) > 3.8:
+        excess = raw_shift - (3.8 if raw_shift > 0 else -3.8)
+        mu_h -= excess * 0.5
+        mu_a += excess * 0.5
+
+    exp_margin = mu_h - mu_a
+    exp_total = mu_h + mu_a
+    sig_margin = max(4.2, priors.margin_std * 0.94)
+    sig_total = max(5.2, priors.total_std * 0.94)
+
+    # Continuity-corrected 1X2 (integer goals: Home wins if margin >= +0.5, Draw in [-0.5, +0.5])
+    p_home_raw = float(1.0 - norm.cdf(0.5, loc=exp_margin, scale=sig_margin))
+    p_away_raw = float(norm.cdf(-0.5, loc=exp_margin, scale=sig_margin))
+    p_draw_raw = max(0.015, 1.0 - p_home_raw - p_away_raw)
+    s_1x2 = p_home_raw + p_draw_raw + p_away_raw
+    p_home_1x2 = p_home_raw / s_1x2
+    p_draw_1x2 = p_draw_raw / s_1x2
+    p_away_1x2 = p_away_raw / s_1x2
+    p_home_dnb = p_home_1x2 / max(0.05, 1.0 - p_draw_1x2)
+    p_away_dnb = 1.0 - p_home_dnb
+
+    def prob_home_spread(line: float) -> float:
+        return float(1.0 - norm.cdf(-line, loc=exp_margin, scale=sig_margin))
+
+    def prob_away_spread(line: float) -> float:
+        return float(norm.cdf(line, loc=exp_margin, scale=sig_margin))
+
+    def prob_total_under(line: float) -> float:
+        return float(norm.cdf(line, loc=exp_total, scale=sig_total))
+
+    def prob_total_over(line: float) -> float:
+        return float(1.0 - norm.cdf(line, loc=exp_total, scale=sig_total))
+
+    return {
+        "exp_home": round(mu_h, 1),
+        "exp_away": round(mu_a, 1),
+        "exp_margin": round(exp_margin, 1),
+        "exp_total": round(exp_total, 1),
+        "p_home_1x2": p_home_1x2,
+        "p_draw_1x2": p_draw_1x2,
+        "p_away_1x2": p_away_1x2,
+        "p_home_dnb": p_home_dnb,
+        "p_away_dnb": p_away_dnb,
+        "prob_home_spread": prob_home_spread,
+        "prob_away_spread": prob_away_spread,
+        "prob_total_under": prob_total_under,
+        "prob_total_over": prob_total_over,
+    }
+
+
+def simulate_volleyball_probabilities(
+    priors: LeaguePriors,
+    home_prof: TeamRegimeProfile,
+    away_prof: TeamRegimeProfile,
+    home_log: TeamLogistics,
+    away_log: TeamLogistics,
+    home_st: TeamStanding | None = None,
+    away_st: TeamStanding | None = None,
+    home_proc: RecentProcessProfile | None = None,
+    away_proc: RecentProcessProfile | None = None,
+    ko_ctx: KnockoutContext | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
+) -> dict[str, Any]:
+    """
+    Exact Best-of-5 Set Binomial/Markov model for Professional Volleyball (e.g. Poland PlusLiga).
+    Models exact probabilities of 3-0, 3-1, 3-2, 2-3, 1-3, 0-3 for Match Odds & Set Handicap (-1.5 / +1.5).
+    """
+    h_set_rate = home_prof.scored_shrunk / max(0.5, home_prof.scored_shrunk + home_prof.conceded_shrunk)
+    a_set_rate = away_prof.scored_shrunk / max(0.5, away_prof.scored_shrunk + away_prof.conceded_shrunk)
+
+    # Combine relative set dominance with subtle League DNA home-court boost
+    base_p_set = 0.50 + (h_set_rate - a_set_rate) * 0.85
+    if league_dna is not None:
+        base_p_set += (league_dna.home_advantage_mult - 1.0) * 0.35
+
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.0)
+    urg_scale = season_ctx.urgency_scale if season_ctx else (league_dna.standings_urgency_mult if league_dna else 1.0)
+
+    shift = 0.0
+    fatigue_delta = (away_log.fatigue_index - home_log.fatigue_index) * min(1.25, fat_scale)
+    shift += max(-0.07, min(0.07, fatigue_delta * 0.11))
+
+    if home_proc and away_proc:
+        shift += (home_proc.opp_adj_form - away_proc.opp_adj_form) * 0.045
+        shift += (away_proc.last_match_tax - home_proc.last_match_tax) * 0.06
+
+    if home_st and away_st:
+        mot_gap = (home_st.motivation_score - away_st.motivation_score) * urg_scale
+        if abs(mot_gap) >= 0.35:
+            shift += max(-0.05, min(0.05, mot_gap * 0.035))
+
+    p = max(0.18, min(0.82, base_p_set + max(-0.11, min(0.11, shift))))
+    q = 1.0 - p
+
+    # Exact Best-of-5 set score distribution
+    scores = {
+        (3, 0): p ** 3,
+        (3, 1): 3.0 * (p ** 3) * q,
+        (3, 2): 6.0 * (p ** 3) * (q ** 2),
+        (2, 3): 6.0 * (p ** 2) * (q ** 3),
+        (1, 3): 3.0 * p * (q ** 3),
+        (0, 3): q ** 3,
+    }
+    p_home_ml = scores[(3, 0)] + scores[(3, 1)] + scores[(3, 2)]
+    p_away_ml = 1.0 - p_home_ml
+    exp_sets = sum((h + a) * prob for (h, a), prob in scores.items())
+
+    def prob_home_set_spread(line: float) -> float:
+        return float(sum(prob for (h, a), prob in scores.items() if (h - a) + line > 0))
+
+    def prob_away_set_spread(line: float) -> float:
+        return float(sum(prob for (h, a), prob in scores.items() if (a - h) + line > 0))
+
+    return {
+        "p_set_home": round(p, 4),
+        "exp_total_sets": round(exp_sets, 2),
+        "p_home_ml": p_home_ml,
+        "p_away_ml": p_away_ml,
+        "p_home_minus15": scores[(3, 0)] + scores[(3, 1)],
+        "p_home_plus15": 1.0 - scores[(0, 3)] - scores[(1, 3)],
+        "prob_home_set_spread": prob_home_set_spread,
+        "prob_away_set_spread": prob_away_set_spread,
+    }
+
+
+def simulate_tennis_probabilities(
+    priors: LeaguePriors,
+    home_prof: TeamRegimeProfile,
+    away_prof: TeamRegimeProfile,
+    home_log: TeamLogistics,
+    away_log: TeamLogistics,
+    home_proc: RecentProcessProfile | None = None,
+    away_proc: RecentProcessProfile | None = None,
+    league_dna: LeagueDNA | None = None,
+    season_ctx: SeasonPhaseContext | None = None,
+) -> dict[str, Any]:
+    """
+    Neutral-Court Surface- & Fatigue-Aware Best-of-3 Set Tennis Model (ATP / WTA Tour).
+    Zero artificial home-court advantage; derives exact P(2-0), P(2-1), P(1-2), P(0-2)
+    for Match Odds and Set Handicap (+1.5 / -1.5 sets).
+    """
+    p1_set_rate = home_prof.scored_shrunk / max(0.4, home_prof.scored_shrunk + home_prof.conceded_shrunk)
+    p2_set_rate = away_prof.scored_shrunk / max(0.4, away_prof.scored_shrunk + away_prof.conceded_shrunk)
+    p1_gm_rate = home_prof.h1_scored_shrunk / max(1.0, home_prof.h1_scored_shrunk + home_prof.h1_conceded_shrunk)
+    p2_gm_rate = away_prof.h1_scored_shrunk / max(1.0, away_prof.h1_scored_shrunk + away_prof.h1_conceded_shrunk)
+
+    # Blend shrunk set win rate (65%) + shrunk game win rate (35%) — game share is less noisy than binary sets!
+    base_p_set = 0.50 + (p1_set_rate - p2_set_rate) * 0.58 + (p1_gm_rate - p2_gm_rate) * 0.42
+
+    fat_scale = season_ctx.fatigue_scale if season_ctx else (league_dna.fatigue_sensitivity_mult if league_dna else 1.15)
+    shift = 0.0
+    # Short turnaround & previous-day 3-set grind fatigue edge
+    fatigue_delta = (away_log.fatigue_index - home_log.fatigue_index) * min(1.30, fat_scale)
+    shift += max(-0.075, min(0.075, fatigue_delta * 0.12))
+
+    if home_proc and away_proc:
+        shift += (home_proc.opp_adj_form - away_proc.opp_adj_form) * 0.045
+        shift += (away_proc.last_match_tax - home_proc.last_match_tax) * 0.09
+
+    p = max(0.18, min(0.82, base_p_set + max(-0.11, min(0.11, shift))))
+    q = 1.0 - p
+
+    scores = {
+        (2, 0): p ** 2,
+        (2, 1): 2.0 * (p ** 2) * q,
+        (1, 2): 2.0 * p * (q ** 2),
+        (0, 2): q ** 2,
+    }
+    p_home_ml = scores[(2, 0)] + scores[(2, 1)]
+    p_away_ml = 1.0 - p_home_ml
+    exp_sets = sum((h + a) * prob for (h, a), prob in scores.items())
+
+    def prob_home_set_spread(line: float) -> float:
+        return float(sum(prob for (h, a), prob in scores.items() if (h - a) + line > 0))
+
+    def prob_away_set_spread(line: float) -> float:
+        return float(sum(prob for (h, a), prob in scores.items() if (a - h) + line > 0))
+
+    return {
+        "p_set_home": round(p, 4),
+        "exp_total_sets": round(exp_sets, 2),
+        "p_home_ml": p_home_ml,
+        "p_away_ml": p_away_ml,
+        "p_home_minus15": scores[(2, 0)],
+        "p_home_plus15": 1.0 - scores[(0, 2)],
+        "p_away_plus15": 1.0 - scores[(2, 0)],
+        "prob_home_set_spread": prob_home_set_spread,
+        "prob_away_set_spread": prob_away_set_spread,
+    }

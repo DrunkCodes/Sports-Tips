@@ -27,8 +27,11 @@ from src.engine.league_intelligence import (
 from src.engine.logistics import TeamLogistics, compute_team_logistics
 from src.engine.probability import (
     simulate_basketball_probabilities,
+    simulate_handball_probabilities,
     simulate_hockey_probabilities,
     simulate_soccer_probabilities,
+    simulate_tennis_probabilities,
+    simulate_volleyball_probabilities,
 )
 from src.engine.regimes import (
     LeaguePriors,
@@ -92,7 +95,7 @@ def _is_vetoed_by_psychology_or_process(
       4. Fading Lower-Table Host vs Surging Higher-Table Visitor.
     """
     backing_home = archetype in ("home_attack", "home_control", "corners_territory", "home_1up", "home_2up")
-    backing_away = archetype in ("away_1up",)
+    backing_away = archetype in ("away_1up", "away_control")
 
     # 1. Knockout Two-Leg Aggregate Traps
     if backing_home and ko_ctx.second_leg_cushion_trap:
@@ -301,9 +304,50 @@ def _catalyst_pillar_points(
         if away_st and away_st.urgency_zone in HIGH_URGENCY_ZONES:
             pts += 5.5
             notes.append("High-stakes table pressure adds extra physical intensity on the road")
-    elif archetype in ("bball_period_fast", "bball_full_over"):
+    elif archetype in ("bball_period_fast", "bball_full_over", "handball_over"):
         pts += 16.5
         notes.append("Fast-paced attacks pushing quick possessions and high scoring efficiency")
+
+    elif archetype == "away_control":
+        if home_log.fatigue_index - away_log.fatigue_index >= 0.15:
+            pts += 11.0
+            notes.append("Fresh visiting side facing a home team on short turnaround")
+        if away_prof.tier_rank < home_prof.tier_rank:
+            pts += 6.5
+            notes.append("Higher-ranked side holds a clear form and efficiency edge")
+        if away_st and home_st and (away_st.motivation_score - home_st.motivation_score) >= 0.35:
+            pts += 7.5
+            notes.append("Stronger table motivation on the visiting side")
+        if away_prof.win_or_draw_rate >= 0.72:
+            pts += 7.0
+            notes.append(f"Consistent performer covering this profile in {away_prof.win_or_draw_rate:.0%} of recent matches")
+
+    elif archetype in ("tennis_home", "tennis_away"):
+        # Neutral-court symmetric Tennis catalyst scoring (surface form, rest/3-set grind fatigue, set stability)
+        fav_prof, opp_prof = (home_prof, away_prof) if archetype == "tennis_home" else (away_prof, home_prof)
+        fav_log, opp_log = (home_log, away_log) if archetype == "tennis_home" else (away_log, home_log)
+        fav_proc, opp_proc = (home_proc, away_proc) if archetype == "tennis_home" else (away_proc, home_proc)
+        pts = 0.0
+        notes = []
+        if opp_proc.last_match_tax >= 0.15 and fav_proc.last_match_tax == 0:
+            pts += 13.0
+            notes.append("Opponent is coming off an exhausting deciding-set battle on short rest")
+        elif (fav_log.rest_hours - opp_log.rest_hours) >= 24:
+            pts += 9.5
+            notes.append("Clear rest advantage entering today's tour match")
+        if opp_log.games_in_7d >= 4 and fav_log.games_in_7d <= 2:
+            pts += 7.5
+            notes.append(f"Heavy court workload: opponent playing match #{opp_log.games_in_7d} in 7 days")
+        if fav_prof.win_reg_rate - opp_prof.win_reg_rate >= 0.16:
+            pts += 10.5
+            notes.append(f"Strong tour form: {fav_prof.win_reg_rate:.0%} match win rate vs opponent's {opp_prof.win_reg_rate:.0%}")
+        if fav_prof.win_or_draw_rate >= 0.78:
+            pts += 8.0
+            notes.append(f"Very reliable set-winner: captured at least a set in {fav_prof.win_or_draw_rate:.0%} of recent matches")
+        if fav_prof.tier_rank < opp_prof.tier_rank:
+            pts += 6.0
+        if fav_proc.last_match_tax >= 0.15:
+            pts -= 7.0
 
     elif archetype in ("home_1up", "home_2up"):
         # Fast-Starter / Late-Collapser Early-Payout Arbitrage!
@@ -427,8 +471,8 @@ def evaluate_upcoming_slate(
 
         comp_matches, priors, tiers, standings, dna, season_ctx = history_cache[match.league_id]
         eff_k = season_ctx.effective_shrinkage_k
-        home_prof = profile_team_in_regime(match.home_canonical, True, priors, comp_matches, tiers, eff_k)
-        away_prof = profile_team_in_regime(match.away_canonical, False, priors, comp_matches, tiers, eff_k)
+        home_prof = profile_team_in_regime(match.home_canonical, True, priors, comp_matches, tiers, eff_k, target_venue=match.venue_name)
+        away_prof = profile_team_in_regime(match.away_canonical, False, priors, comp_matches, tiers, eff_k, target_venue=match.venue_name)
 
         if home_prof.total_games < min_games or away_prof.total_games < min_games:
             continue
@@ -944,6 +988,143 @@ def _score_match_markets(
                     sim["prob_h1_home_spread"](snap.line), snap,
                     home_prof.win_or_draw_rate, "home_control",
                 )
+
+    elif match.sport == "handball":
+        sim = simulate_handball_probabilities(
+            priors, home_prof, away_prof, home_log, away_log,
+            home_st, away_st, home_proc, away_proc, ko_ctx,
+            league_dna=league_dna, season_ctx=season_ctx,
+        )
+        for snap in odds_rows:
+            if snap.market_code == "dnb" and snap.selection == "home":
+                rate = (home_prof.win_or_draw_rate + (1.0 - away_prof.win_reg_rate)) / 2.0
+                add_if_viable(
+                    f"{match.home_team} — Draw No Bet",
+                    "dnb", "home", 0.0,
+                    sim["p_home_dnb"], snap,
+                    rate, "home_control",
+                )
+            elif snap.market_code == "1x2" and snap.selection == "home":
+                add_if_viable(
+                    f"{match.home_team} — To Win",
+                    "1x2", "home", 0.0,
+                    sim["p_home_1x2"], snap,
+                    home_prof.win_reg_rate, "home_attack",
+                )
+            elif snap.market_code == "spread" and snap.selection == "home":
+                p_hs = sim["prob_home_spread"](snap.line)
+                add_if_viable(
+                    f"{match.home_team} — Handicap ({snap.line:+g})",
+                    "spread", "home", snap.line,
+                    p_hs, snap,
+                    max(home_prof.win_or_draw_rate, p_hs), "home_control",
+                )
+            elif snap.market_code == "spread" and snap.selection == "away":
+                p_as = sim["prob_away_spread"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Handicap ({snap.line:+g})",
+                    "spread", "away", snap.line,
+                    p_as, snap,
+                    max(away_prof.win_or_draw_rate, p_as), "away_control",
+                )
+            elif snap.market_code == "total" and snap.selection == "under":
+                u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
+                p_hu = sim["prob_total_under"](snap.line)
+                add_if_viable(
+                    f"Under {snap.line:g} Total Goals",
+                    "total", "under", snap.line,
+                    p_hu, snap,
+                    max(u_rate, p_hu), "lock_under",
+                )
+            elif snap.market_code == "total" and snap.selection == "over":
+                o_rate = 1.0 - ((home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0)
+                p_ho = sim["prob_total_over"](snap.line)
+                add_if_viable(
+                    f"Over {snap.line:g} Total Goals",
+                    "total", "over", snap.line,
+                    p_ho, snap,
+                    max(o_rate, p_ho), "handball_over",
+                )
+
+    elif match.sport == "volleyball":
+        sim = simulate_volleyball_probabilities(
+            priors, home_prof, away_prof, home_log, away_log,
+            home_st, away_st, home_proc, away_proc, ko_ctx,
+            league_dna=league_dna, season_ctx=season_ctx,
+        )
+        for snap in odds_rows:
+            if snap.market_code == "moneyline" and snap.selection == "home":
+                add_if_viable(
+                    f"{match.home_team} — To Win",
+                    "moneyline", "home", 0.0,
+                    sim["p_home_ml"], snap,
+                    home_prof.win_reg_rate, "home_control",
+                )
+            elif snap.market_code == "moneyline" and snap.selection == "away":
+                add_if_viable(
+                    f"{match.away_team} — To Win",
+                    "moneyline", "away", 0.0,
+                    sim["p_away_ml"], snap,
+                    away_prof.win_reg_rate, "away_control",
+                )
+            elif snap.market_code == "set_spread" and snap.selection == "home" and snap.line in (-1.5, 1.5):
+                p_vs = sim["prob_home_set_spread"](snap.line)
+                r_vs = home_prof.over15_scored_rate if snap.line < 0 else home_prof.win_or_draw_rate
+                lbl = (
+                    f"{match.home_team} — Set Handicap (-1.5)"
+                    if snap.line < 0
+                    else f"{match.home_team} — Set Handicap (+1.5)"
+                )
+                add_if_viable(lbl, "set_spread", "home", snap.line, p_vs, snap, max(r_vs, p_vs), "home_control")
+            elif snap.market_code == "set_spread" and snap.selection == "away" and snap.line in (-1.5, 1.5):
+                p_vs = sim["prob_away_set_spread"](snap.line)
+                r_vs = away_prof.over15_scored_rate if snap.line < 0 else away_prof.win_or_draw_rate
+                lbl = (
+                    f"{match.away_team} — Set Handicap (-1.5)"
+                    if snap.line < 0
+                    else f"{match.away_team} — Set Handicap (+1.5)"
+                )
+                add_if_viable(lbl, "set_spread", "away", snap.line, p_vs, snap, max(r_vs, p_vs), "away_control")
+
+    elif match.sport == "tennis":
+        sim = simulate_tennis_probabilities(
+            priors, home_prof, away_prof, home_log, away_log,
+            home_proc, away_proc,
+            league_dna=league_dna, season_ctx=season_ctx,
+        )
+        for snap in odds_rows:
+            if snap.market_code == "moneyline" and snap.selection == "home":
+                add_if_viable(
+                    f"{match.home_team} — To Win",
+                    "moneyline", "home", 0.0,
+                    sim["p_home_ml"], snap,
+                    home_prof.win_reg_rate, "tennis_home",
+                )
+            elif snap.market_code == "moneyline" and snap.selection == "away":
+                add_if_viable(
+                    f"{match.away_team} — To Win",
+                    "moneyline", "away", 0.0,
+                    sim["p_away_ml"], snap,
+                    away_prof.win_reg_rate, "tennis_away",
+                )
+            elif snap.market_code == "set_spread" and snap.selection == "home" and snap.line in (-1.5, 1.5):
+                p_ts = sim["prob_home_set_spread"](snap.line)
+                r_ts = home_prof.over15_scored_rate if snap.line < 0 else home_prof.win_or_draw_rate
+                lbl = (
+                    f"{match.home_team} — Straight Sets (-1.5)"
+                    if snap.line < 0
+                    else f"{match.home_team} — To Win a Set (+1.5)"
+                )
+                add_if_viable(lbl, "set_spread", "home", snap.line, p_ts, snap, max(r_ts, p_ts), "tennis_home")
+            elif snap.market_code == "set_spread" and snap.selection == "away" and snap.line in (-1.5, 1.5):
+                p_ts = sim["prob_away_set_spread"](snap.line)
+                r_ts = away_prof.over15_scored_rate if snap.line < 0 else away_prof.win_or_draw_rate
+                lbl = (
+                    f"{match.away_team} — Straight Sets (-1.5)"
+                    if snap.line < 0
+                    else f"{match.away_team} — To Win a Set (+1.5)"
+                )
+                add_if_viable(lbl, "set_spread", "away", snap.line, p_ts, snap, max(r_ts, p_ts), "tennis_away")
 
     return out
 

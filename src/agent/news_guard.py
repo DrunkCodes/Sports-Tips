@@ -175,11 +175,14 @@ async def check_pick_pre_match_news(
     if not api_key and not nvidia_api_key:
         return NewsVerdict(verdict="CONFIRM", note="")
 
-    sport_terms = (
-        "starting goalie backup goalie injury lineup"
-        if cand.match.sport == "hockey"
-        else ("injury report out questionable" if cand.match.sport == "basketball" else "injuries suspension lineup referee")
-    )
+    sport_terms_map = {
+        "hockey": "starting goalie backup goalie injury lineup",
+        "basketball": "injury report out questionable",
+        "tennis": "tennis injury retirement withdrawal fatigue",
+        "handball": "handball injury lineup champions league",
+        "volleyball": "volleyball plusliga injury lineup",
+    }
+    sport_terms = sport_terms_map.get(cand.match.sport, "injuries suspension lineup referee")
     rss_q = f"{cand.match.home_team} {cand.match.away_team} {sport_terms}"
     headlines = await fetch_google_news_rss(rss_q, max_items=6)
     if not headlines:

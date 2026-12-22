@@ -380,3 +380,44 @@ basketball:
     espn_slug: "nba"
     kambi_terms: ["NBA"]
     odds_api_key: "basketball_nba"
+
+tennis:
+  - id: atp_tour
+    name: "ATP Tour Tennis"
+    country: "Europe"
+    tier: "non_major"
+    enabled: true
+    has_relegation: false
+    kambi_terms: ["ATP"]
+
+  - id: wta_tour
+    name: "WTA Tour Tennis"
+    country: "Europe"
+    tier: "non_major"
+    enabled: true
+    has_relegation: false
+    kambi_terms: ["WTA"]
+
+handball:
+  - id: den_herreligaen
+    name: "Denmark Herre Håndbold Ligaen"
+    country: "Denmark"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 8
+    relegation_spots: 2
+    has_relegation: true
+    kambi_terms: ["Herre Håndbold Ligaen", "Håndbold Ligaen"]
+
+volleyball:
+  - id: pol_plusliga
+    name: "Poland PlusLiga Volleyball"
+    country: "Poland"
+    tier: "non_major"
+    enabled: true
+    promotion_spots: 2
+    playoff_cutoff: 8
+    relegation_spots: 2
+    has_relegation: true
+    kambi_terms: ["PlusLiga"]

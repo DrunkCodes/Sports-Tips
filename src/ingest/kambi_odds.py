@@ -10,7 +10,7 @@ import httpx
 from src.config import LeagueConfig
 from src.db.repository import Repository
 from src.ingest.odds_math import derive_dnb_from_1x2, devig_three_way, devig_two_way
-from src.utils.team_matching import strip_accents
+from src.utils.team_matching import strip_accents, team_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ async def sync_kambi_odds(
     horizon = now + timedelta(hours=40)
     odds_saved = 0
     events_matched = 0
-    deep_fetch_queue: list[tuple[str, str, int]] = []  # (match_key, sport, kambi_event_id)
+    deep_fetch_queue: list[tuple[str, str, int, str, str]] = []  # (match_key, sport, kambi_event_id, home, away)
 
     for sport, kambi_slug in KAMBI_SPORT_ENDPOINTS.items():
         sport_leagues = [lg for lg in leagues if lg.enabled and lg.sport == sport]
@@ -146,16 +146,19 @@ async def sync_kambi_odds(
                 continue
 
             events_matched += 1
-            odds_saved += _parse_kambi_bet_offers(repo, db_match.match_key, sport, wrapper.get("betOffers") or [])
+            odds_saved += _parse_kambi_bet_offers(
+                repo, db_match.match_key, sport, wrapper.get("betOffers") or [],
+                home_team=home, away_team=away,
+            )
 
             ev_id = ev.get("id")
             if ev_id and (kickoff - now).total_seconds() <= 30 * 3600:
-                deep_fetch_queue.append((db_match.match_key, sport, int(ev_id)))
+                deep_fetch_queue.append((db_match.match_key, sport, int(ev_id), home, away))
 
-    # Fetch rich secondary betOffers (Team Over 1.5, BTTS, DNB, Team Corners) for upcoming 30h matches
+    # Fetch rich secondary betOffers (Team Totals, BTTS, DNB, Team Corners & Cards) for upcoming 30h matches
     sem = asyncio.Semaphore(6)
 
-    async def fetch_event_markets(mkey: str, sp: str, eid: int) -> int:
+    async def fetch_event_markets(mkey: str, sp: str, eid: int, h_name: str, a_name: str) -> int:
         ev_url = f"{KAMBI_BASE}/betoffer/event/{eid}.json?lang=en_GB&market=GB"
         async with sem:
             try:
@@ -163,16 +166,52 @@ async def sync_kambi_odds(
                 if r.status_code != 200:
                     return 0
                 offers = r.json().get("betOffers") or []
-                return _parse_kambi_bet_offers(repo, mkey, sp, offers)
+                return _parse_kambi_bet_offers(repo, mkey, sp, offers, home_team=h_name, away_team=a_name)
             except Exception:
                 return 0
 
     # Cap deep per-event fetches to 60 upcoming matches per run to stay fast & polite
     if deep_fetch_queue:
-        extra_counts = await asyncio.gather(*(fetch_event_markets(mk, sp, eid) for mk, sp, eid in deep_fetch_queue[:60]))
+        extra_counts = await asyncio.gather(
+            *(fetch_event_markets(mk, sp, eid, hn, an) for mk, sp, eid, hn, an in deep_fetch_queue[:60])
+        )
         odds_saved += sum(extra_counts)
 
     return {"events_matched": events_matched, "odds_upserted": odds_saved}
+
+
+def _detect_kambi_team_side(label_norm: str, home_team: str, away_team: str) -> str | None:
+    """
+    Identifies whether a Kambi team-specific market like:
+      - 'total goals by aston villa'
+      - 'total points by detroit pistons - including overtime'
+      - 'total corners by leeds united'
+      - 'total goals by home team'
+    belongs to the Home side or Away side.
+    """
+    if "by home team" in label_norm or "home team " in label_norm:
+        return "home"
+    if "by away team" in label_norm or "away team " in label_norm:
+        return "away"
+    if " by " not in label_norm or not home_team or not away_team:
+        return None
+    team_part = label_norm.split(" by ", 1)[1].split(" - ", 1)[0].strip()
+    if not team_part or "the player" in team_part or "player" in team_part:
+        return None
+
+    h_norm = strip_accents(home_team).lower().strip()
+    a_norm = strip_accents(away_team).lower().strip()
+    if team_part == h_norm:
+        return "home"
+    if team_part == a_norm:
+        return "away"
+    sim_h = team_similarity(team_part, home_team)
+    sim_a = team_similarity(team_part, away_team)
+    if sim_h >= 0.72 and sim_h > sim_a + 0.08:
+        return "home"
+    if sim_a >= 0.72 and sim_a > sim_h + 0.08:
+        return "away"
+    return None
 
 
 def _parse_kambi_bet_offers(
@@ -180,15 +219,21 @@ def _parse_kambi_bet_offers(
     match_key: str,
     sport: str,
     bet_offers: list[dict[str, Any]],
+    home_team: str = "",
+    away_team: str = "",
 ) -> int:
     saved = 0
     for bo in bet_offers:
         crit = bo.get("criterion") or {}
-        label = str(crit.get("englishLabel") or crit.get("label") or "").lower()
+        label = strip_accents(str(crit.get("englishLabel") or crit.get("label") or "")).lower().strip()
         bo_type = str((bo.get("betOfferType") or {}).get("englishName") or "").lower()
         outcomes = [o for o in (bo.get("outcomes") or []) if o.get("status") == "OPEN" and o.get("odds")]
         if len(outcomes) < 2:
             continue
+
+        is_period_or_player = any(
+            w in label for w in ("1st half", "2nd half", "quarter", "period", "0:00", "interval", "player", "odd/even", "shot")
+        )
 
         # 1. Full Time / Regular Time 1X2
         if label in ("full time", "regular time", "match odds - regular time", "1x2") and len(outcomes) == 3:
@@ -245,13 +290,37 @@ def _parse_kambi_bet_offers(
                 repo.upsert_odds(match_key, "kambi", "btts", "no", 0.0, on, pn)
                 saved += 2
 
-        # 4. Home Team Total Goals (e.g. Home Team Over 1.5 Goals!)
-        elif ("total goals by home team" in label or "home team total goals" in label) and len(outcomes) == 2:
-            saved += _save_kambi_over_under(repo, match_key, "team_total_home", outcomes)
+        # 4. Single-Team Total Goals / Points (Home OR Away across Soccer, Basketball, Hockey, Handball!)
+        elif (
+            not is_period_or_player
+            and len(outcomes) == 2
+            and (
+                (sport in ("soccer", "handball") and (label.startswith("total goals by ") or "team total goals" in label))
+                or (
+                    sport == "hockey"
+                    and (label.startswith("total goals by ") or "team total goals" in label)
+                    and ("including overtime" in label or "regular time" not in label)
+                )
+                or (
+                    sport == "basketball"
+                    and (label.startswith("total points by ") or "team total points" in label)
+                    and ("including overtime" in label or " - " not in label)
+                )
+            )
+        ):
+            side = _detect_kambi_team_side(label, home_team, away_team)
+            if side in ("home", "away"):
+                saved += _save_kambi_over_under(repo, match_key, f"team_total_{side}", outcomes)
 
-        # 5. Home Team Corners / Match Total Corners / Total Cards (Bookings)
-        elif ("total corners by home team" in label or "home team total corners" in label) and len(outcomes) == 2:
-            saved += _save_kambi_over_under(repo, match_key, "corners_home", outcomes)
+        # 5. Single-Team & Match Corners / Bookings (Cards)
+        elif (
+            not is_period_or_player
+            and len(outcomes) == 2
+            and (label.startswith("total corners by ") or "team total corners" in label)
+        ):
+            side = _detect_kambi_team_side(label, home_team, away_team)
+            if side in ("home", "away"):
+                saved += _save_kambi_over_under(repo, match_key, f"corners_{side}", outcomes)
 
         elif label in ("total corners", "total corners - regular time") and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "corners_total", outcomes)
@@ -259,11 +328,18 @@ def _parse_kambi_bet_offers(
         elif label in ("total cards", "total bookings", "total cards - regular time") and len(outcomes) == 2:
             saved += _save_kambi_over_under(repo, match_key, "cards_total", outcomes)
 
-        elif ("total cards by home team" in label or "home team total cards" in label) and len(outcomes) == 2:
-            saved += _save_kambi_over_under(repo, match_key, "cards_home", outcomes)
-
-        elif ("total cards by away team" in label or "away team total cards" in label) and len(outcomes) == 2:
-            saved += _save_kambi_over_under(repo, match_key, "cards_away", outcomes)
+        elif (
+            not is_period_or_player
+            and len(outcomes) == 2
+            and (
+                label.startswith("total cards by ")
+                or label.startswith("total bookings by ")
+                or "team total cards" in label
+            )
+        ):
+            side = _detect_kambi_team_side(label, home_team, away_team)
+            if side in ("home", "away"):
+                saved += _save_kambi_over_under(repo, match_key, f"cards_{side}", outcomes)
 
         # 6. Basketball & Handball 1st Half / 1st Quarter Totals
         elif sport == "basketball" and label in ("total points - 1st half", "1st half - total points") and len(outcomes) == 2:
@@ -350,7 +426,7 @@ def _save_kambi_over_under(
     ov = float(o_ov["odds"]) / 1000.0
     un = float(o_un["odds"]) / 1000.0
     # Skip Kambi-only extreme alt corner/card lines (e.g. Under 12.5 @ 1.32 / Over 12.5 @ 3.00) missing on most bookies
-    if market_code in ("corners_total", "corners_home", "cards_total", "cards_home", "cards_away"):
+    if market_code in ("corners_total", "corners_home", "corners_away", "cards_total", "cards_home", "cards_away"):
         if not (1.42 <= ov <= 2.45 or 1.42 <= un <= 2.45):
             return 0
     p_ov, p_un = devig_two_way(ov, un)

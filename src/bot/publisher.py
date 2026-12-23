@@ -324,8 +324,14 @@ async def execute_morning_pipeline(
         sporty_specials = _filter_by_news(sporty_specials)
 
     all_to_enrich = [*singles, *sporty_specials]
-    if all_to_enrich and settings.gemini_api_key:
-        await enrich_candidates_with_gemini(all_to_enrich, settings.gemini_api_key, settings.gemini_model)
+    if all_to_enrich and (settings.nvidia_api_key or settings.gemini_api_key):
+        await enrich_candidates_with_gemini(
+            all_to_enrich,
+            settings.gemini_api_key,
+            settings.gemini_model,
+            nvidia_api_key=settings.nvidia_api_key,
+            nvidia_model=settings.nvidia_model,
+        )
 
     repo.set_state("last_scan_utc", datetime.now(ZoneInfo("UTC")).isoformat())
 

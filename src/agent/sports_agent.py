@@ -239,7 +239,7 @@ SYSTEM_PROMPT = (
     "2. ALWAYS respect the exact CURRENT TIME provided below. Never say a match starts 'in 4 hours' if kickoff is 20 minutes away or already started!\n"
     "3. NEVER silently switch to a different match! If the admin says 'step it down and post it' referring to a match discussed earlier (e.g. Orlando Magic), and that match has already kicked off or lacks the requested line in DB, STOP and tell the admin clearly — NEVER substitute another match from another league.\n"
     "4. NEVER pass estimated/guessed `custom_odds` to `stage_pick_for_channel`. Only pass `custom_odds` if the admin explicitly typed an exact decimal odds number. Otherwise, ONLY stage lines that exist in DB odds (or ask the admin what odds their bookmaker shows for the stepped-down line first).\n"
-    "5. When stepping down risk on a held-back pick, keep the SAME directional edge/team (e.g. Villa O2.5 -> Villa O1.5 cards, or Under 9.5 -> Under 11.5 corners) and warn if a swap flips against the model.\n"
+    "5. When stepping down risk on a held-back pick, keep the SAME directional edge/team (e.g. Villa O2.5 -> Villa O1.5 cards, or Under 9.5 -> Under 11.5 corners) and prefer single-team totals (Home/Away Team Over or Under) over noisy both-teams combined totals whenever one team clearly drives the edge.\n"
     "6. Respect bookmaker availability: prefer universal lines (>=1.42 for corners/cards, >=1.30 for standard markets). For Ice Hockey picks, check starting vs backup goalies via `search_match_news`.\n"
     "7. When calling `stage_pick_for_channel`, NEVER repeat 'Home vs Away' inside `market_label`. Clearly state the exact match, kickoff date/time, line, and verified odds so the admin can review before tapping the 1-tap Post button.\n"
     "8. Keep replies concise, crisp, and Telegram-friendly (short paragraphs/bullets, no markdown tables, never mention internal Python tool names to the user)."
@@ -469,7 +469,12 @@ class SportsAdminAgent:
             proj = {
                 "exp_home_goals": sim["lam_home"],
                 "exp_away_goals": sim["lam_away"],
+                "p_home_goals_o05": round(sim["prob_home_goals_over"](0.5), 3),
+                "p_home_goals_o15": round(sim["prob_home_goals_over"](1.5), 3),
+                "p_away_goals_o05": round(sim["prob_away_goals_over"](0.5), 3),
+                "p_away_goals_u15": round(sim["prob_away_goals_under"](1.5), 3),
                 "exp_home_corners": sim["exp_corners_home"],
+                "exp_away_corners": sim["exp_corners_away"],
                 "exp_total_corners": sim["exp_corners_total"],
                 "exp_total_cards": sim["exp_cards_total"],
                 "p_home_cards_o15": round(sim["prob_home_cards_over"](1.5), 3),

@@ -136,8 +136,14 @@ def build_admin_router(
                 nvidia_api_key=settings.nvidia_api_key,
                 nvidia_model=settings.nvidia_model,
             )
-        if all_to_enrich and settings.gemini_api_key:
-            await enrich_candidates_with_gemini(all_to_enrich, settings.gemini_api_key, settings.gemini_model)
+        if all_to_enrich and (settings.nvidia_api_key or settings.gemini_api_key):
+            await enrich_candidates_with_gemini(
+                all_to_enrich,
+                settings.gemini_api_key,
+                settings.gemini_model,
+                nvidia_api_key=settings.nvidia_api_key,
+                nvidia_model=settings.nvidia_model,
+            )
 
         preview_html = format_candidate_preview(
             singles, sporty_specials, double_pair, traps, settings.bot_timezone, news_verdicts=news_verdicts

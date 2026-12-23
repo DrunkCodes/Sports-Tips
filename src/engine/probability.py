@@ -224,6 +224,22 @@ def simulate_soccer_probabilities(
     def prob_total_over(line: float) -> float:
         return float(grid[(idx_h + idx_a) > line].sum())
 
+    marg_h = grid.sum(axis=1)
+    marg_a = grid.sum(axis=0)
+    k_goals = np.arange(len(marg_h))
+
+    def prob_home_goals_over(line: float) -> float:
+        return float(marg_h[k_goals > line].sum())
+
+    def prob_home_goals_under(line: float) -> float:
+        return float(marg_h[k_goals < line].sum())
+
+    def prob_away_goals_over(line: float) -> float:
+        return float(marg_a[k_goals > line].sum())
+
+    def prob_away_goals_under(line: float) -> float:
+        return float(marg_a[k_goals < line].sum())
+
     def prob_home_spread(line: float) -> float:
         if abs(line % 0.5) == 0.25:
             p_low = prob_home_spread(line - 0.25)
@@ -248,6 +264,10 @@ def simulate_soccer_probabilities(
     def prob_home_corners_over(line: float) -> float:
         k_floor = int(math.floor(line))
         return float(1.0 - poisson.cdf(k_floor, max(1.5, exp_corners_home)))
+
+    def prob_away_corners_over(line: float) -> float:
+        k_floor = int(math.floor(line))
+        return float(1.0 - poisson.cdf(k_floor, max(1.2, exp_corners_away)))
 
     def prob_corners_total_over(line: float) -> float:
         return float(cor_tot_pmf[cor_idx > line].sum())
@@ -316,6 +336,7 @@ def simulate_soccer_probabilities(
         "lam_home": round(lam_h, 2),
         "lam_away": round(lam_a, 2),
         "exp_corners_home": round(exp_corners_home, 2),
+        "exp_corners_away": round(exp_corners_away, 2),
         "exp_corners_total": round(exp_corners_total, 2),
         "exp_cards_total": round(exp_cards_total, 2),
         "p_home_1x2": p_home_win,
@@ -333,8 +354,13 @@ def simulate_soccer_probabilities(
         "p_away_2up": ep_probs["p_away_2up"],
         "prob_total_under": prob_total_under,
         "prob_total_over": prob_total_over,
+        "prob_home_goals_over": prob_home_goals_over,
+        "prob_home_goals_under": prob_home_goals_under,
+        "prob_away_goals_over": prob_away_goals_over,
+        "prob_away_goals_under": prob_away_goals_under,
         "prob_home_spread": prob_home_spread,
         "prob_home_corners_over": prob_home_corners_over,
+        "prob_away_corners_over": prob_away_corners_over,
         "prob_corners_total_over": prob_corners_total_over,
         "prob_corners_total_under": prob_corners_total_under,
         "prob_cards_over": prob_cards_over,
@@ -436,6 +462,11 @@ def simulate_hockey_probabilities(
     def prob_total_under(line: float) -> float:
         return float(grid[(idx_h + idx_a) < line].sum())
 
+    # Single-team goal marginals (including expected OT/SO goal share so lines match Kambi incl. OT!)
+    pmf_h_ot = _negbinom_pmf_grid(lam_h + p_reg_draw * ot_home_share, dispersion_alpha=0.06, max_k=13)
+    pmf_a_ot = _negbinom_pmf_grid(lam_a + p_reg_draw * (1.0 - ot_home_share), dispersion_alpha=0.06, max_k=13)
+    kh_idx = np.arange(len(pmf_h_ot))
+
     return {
         "lam_home": round(lam_h, 2),
         "lam_away": round(lam_a, 2),
@@ -446,6 +477,10 @@ def simulate_hockey_probabilities(
         "p_away_dnb": p_ml_away,
         "prob_total_over": prob_total_over,
         "prob_total_under": prob_total_under,
+        "prob_home_goals_over": lambda line: float(pmf_h_ot[kh_idx > line].sum()),
+        "prob_home_goals_under": lambda line: float(pmf_h_ot[kh_idx < line].sum()),
+        "prob_away_goals_over": lambda line: float(pmf_a_ot[kh_idx > line].sum()),
+        "prob_away_goals_under": lambda line: float(pmf_a_ot[kh_idx < line].sum()),
     }
 
 
@@ -528,6 +563,8 @@ def simulate_basketball_probabilities(
     exp_total = mu_h + mu_a
     sig_margin = max(8.5, priors.margin_std * 0.92)
     sig_total = max(11.0, priors.total_std * 0.92)
+    # Exact variance identity: Var(H+A) + Var(H-A) = 2*Var(H) + 2*Var(A) => sig_team = sqrt((sig_T^2 + sig_M^2)/4)
+    sig_team = max(7.2, math.sqrt((sig_total ** 2 + sig_margin ** 2) / 4.0))
 
     p_ml_home = float(1.0 - norm.cdf(0.0, loc=exp_margin, scale=sig_margin))
     p_ml_away = 1.0 - p_ml_home
@@ -584,6 +621,10 @@ def simulate_basketball_probabilities(
         "prob_home_spread": prob_home_spread,
         "prob_total_under": prob_total_under,
         "prob_total_over": prob_total_over,
+        "prob_home_points_over": lambda line: float(1.0 - norm.cdf(line, loc=mu_h, scale=sig_team)),
+        "prob_home_points_under": lambda line: float(norm.cdf(line, loc=mu_h, scale=sig_team)),
+        "prob_away_points_over": lambda line: float(1.0 - norm.cdf(line, loc=mu_a, scale=sig_team)),
+        "prob_away_points_under": lambda line: float(norm.cdf(line, loc=mu_a, scale=sig_team)),
         "prob_q1_total_under": lambda line: float(norm.cdf(line, loc=exp_q1_tot, scale=sig_q1_tot)),
         "prob_q1_total_over": lambda line: float(1.0 - norm.cdf(line, loc=exp_q1_tot, scale=sig_q1_tot)),
         "prob_q1_home_spread": lambda line: float(1.0 - norm.cdf(-line, loc=exp_q1_mar, scale=sig_q1_mar)),
@@ -661,6 +702,7 @@ def simulate_handball_probabilities(
     exp_total = mu_h + mu_a
     sig_margin = max(4.2, priors.margin_std * 0.94)
     sig_total = max(5.2, priors.total_std * 0.94)
+    sig_team = max(3.2, math.sqrt((sig_total ** 2 + sig_margin ** 2) / 4.0))
 
     # Continuity-corrected 1X2 (integer goals: Home wins if margin >= +0.5, Draw in [-0.5, +0.5])
     p_home_raw = float(1.0 - norm.cdf(0.5, loc=exp_margin, scale=sig_margin))
@@ -699,6 +741,10 @@ def simulate_handball_probabilities(
         "prob_away_spread": prob_away_spread,
         "prob_total_under": prob_total_under,
         "prob_total_over": prob_total_over,
+        "prob_home_goals_over": lambda line: float(1.0 - norm.cdf(line, loc=mu_h, scale=sig_team)),
+        "prob_home_goals_under": lambda line: float(norm.cdf(line, loc=mu_h, scale=sig_team)),
+        "prob_away_goals_over": lambda line: float(1.0 - norm.cdf(line, loc=mu_a, scale=sig_team)),
+        "prob_away_goals_under": lambda line: float(norm.cdf(line, loc=mu_a, scale=sig_team)),
     }
 
 

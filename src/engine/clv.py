@@ -13,14 +13,27 @@ from src.ingest.sportybet_ng import sync_sportybet_ng_early_payout_odds
 logger = logging.getLogger(__name__)
 
 
-def compute_clv_percent(taken_odds: float, closing_implied_prob: float) -> float:
+def compute_clv_percent(
+    taken_odds: float,
+    closing_implied_prob: float,
+    closing_odds: float | None = None,
+    opening_implied_prob: float | None = None,
+) -> float:
     """
-    True Closing-Line Expected Value (CLV%):
-      CLV% = ((taken_odds * closing_no_vig_prob) - 1.0) * 100
-    Positive CLV means we secured a better price than the sharp closing market right before kickoff.
+    True Closing Line Value (CLV%):
+      - When opening & closing no-vig fair probabilities are both known (same retail market):
+          CLV% = ((closing_no_vig_prob / opening_no_vig_prob) - 1.0) * 100
+        This measures pure vig-free line movement so retail bookmaker margin (~5-8%) never
+        turns a steam-beating pick (e.g. 1.52 -> 1.47) into fake negative CLV.
+      - Else when closing_odds is given: ((taken_odds / closing_odds) - 1.0) * 100.
+      - Legacy fallback (sharp no-vig close): ((taken_odds * closing_implied_prob) - 1.0) * 100.
     """
     if taken_odds <= 1.0 or closing_implied_prob <= 0.0 or closing_implied_prob >= 1.0:
         return 0.0
+    if opening_implied_prob is not None and 0.01 < opening_implied_prob < 0.99:
+        return round(((closing_implied_prob / opening_implied_prob) - 1.0) * 100.0, 2)
+    if closing_odds is not None and closing_odds > 1.0:
+        return round(((taken_odds / closing_odds) - 1.0) * 100.0, 2)
     return round(((taken_odds * closing_implied_prob) - 1.0) * 100.0, 2)
 
 
@@ -68,7 +81,12 @@ async def capture_closing_lines_for_upcoming_picks(
         )
         if not match_snap:
             continue
-        clv_pct = compute_clv_percent(float(pick.odds_decimal), float(match_snap.implied_prob_fair))
+        clv_pct = compute_clv_percent(
+            float(pick.odds_decimal),
+            float(match_snap.implied_prob_fair),
+            closing_odds=float(match_snap.odds_decimal),
+            opening_implied_prob=float(pick.market_prob) if pick.market_prob else None,
+        )
         repo.update_pick_closing_line(
             pick.id,
             closing_odds=float(match_snap.odds_decimal),

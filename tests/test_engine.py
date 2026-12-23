@@ -975,3 +975,126 @@ def test_tier1_expansion_tennis_handball_volleyball(tmp_path: Path) -> None:
 
     tn = simulate_tennis_probabilities(build_league_priors("tennis", []), _prof(1.7, 0.6, 13.0, 8.5), _prof(0.9, 1.4, 9.5, 12.0), log_fresh, log_tired)
     assert tn["p_home_ml"] > 0.65 and tn["p_home_plus15"] > tn["p_home_ml"] > tn["p_home_minus15"]
+
+
+def test_clv_vig_free_math_and_kambi_single_team_markets(tmp_path: Path) -> None:
+    from src.engine.clv import compute_clv_percent
+    from src.engine.logistics import TeamLogistics
+    from src.engine.probability import (
+        simulate_basketball_probabilities,
+        simulate_handball_probabilities,
+        simulate_hockey_probabilities,
+        simulate_soccer_probabilities,
+    )
+    from src.engine.regimes import TeamRegimeProfile, build_league_priors
+    from src.ingest.kambi_odds import _parse_kambi_bet_offers
+
+    # 1. Vig-free CLV math: line steam 1.52 -> 1.47 MUST be positive; flat 1.85 -> 1.85 MUST be 0.0%
+    assert compute_clv_percent(1.52, 0.626, closing_odds=1.47, opening_implied_prob=0.605) > 3.0
+    assert compute_clv_percent(1.85, 0.50, closing_odds=1.85, opening_implied_prob=0.50) == 0.0
+    assert compute_clv_percent(1.80, 0.49, closing_odds=1.95, opening_implied_prob=0.53) < -7.0
+
+    # 2. Kambi actual-team-name parsing across Soccer, NBA Basketball, and Ice Hockey
+    repo = Repository(tmp_path / "team_totals.db")
+    soccer_offers = [
+        {
+            "criterion": {"englishLabel": "Total Goals by Aston Villa"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 1500, "odds": 1720},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 1500, "odds": 2100},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Goals by Leeds United"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 500, "odds": 1450},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 500, "odds": 2700},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Goals by Aston Villa - 1st Half"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 500, "odds": 1800},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 500, "odds": 1950},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Corners by Leeds United"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 3500, "odds": 1650},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 3500, "odds": 2150},
+            ],
+        },
+    ]
+    assert _parse_kambi_bet_offers(repo, "epl_av_lu", "soccer", soccer_offers, home_team="Aston Villa", away_team="Leeds United") == 6
+    s_odds = {(o.market_code, o.selection, o.line): o.odds_decimal for o in repo.get_odds_for_match("epl_av_lu")}
+    assert s_odds[("team_total_home", "over", 1.5)] == 1.72
+    assert s_odds[("team_total_away", "over", 0.5)] == 1.45
+    assert s_odds[("corners_away", "over", 3.5)] == 1.65
+    assert ("team_total_home", "over", 0.5) not in s_odds  # 1st half properly excluded!
+
+    nba_offers = [
+        {
+            "criterion": {"englishLabel": "Total Points by Atlanta Hawks - Including Overtime"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 115500, "odds": 1880},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 115500, "odds": 1920},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "Total Points by Detroit Pistons - Including Overtime"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 109500, "odds": 1900},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 109500, "odds": 1900},
+            ],
+        },
+        {
+            "criterion": {"englishLabel": "10+ Points Scored By The Player - Including Overtime"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "status": "OPEN", "line": 9500, "odds": 1500},
+                {"type": "OT_UNDER", "status": "OPEN", "line": 9500, "odds": 2500},
+            ],
+        },
+    ]
+    assert _parse_kambi_bet_offers(repo, "nba_atl_det", "basketball", nba_offers, home_team="Atlanta Hawks", away_team="Detroit Pistons") == 4
+    b_odds = {(o.market_code, o.selection, o.line): o.odds_decimal for o in repo.get_odds_for_match("nba_atl_det")}
+    assert b_odds[("team_total_home", "over", 115.5)] == 1.88
+    assert b_odds[("team_total_away", "under", 109.5)] == 1.90
+
+    # 3. Single-team marginal probability functions work consistently across all 4 team sports
+    log_ok = TeamLogistics(rest_hours=72.0, games_in_3d=1, games_in_4d=1, games_in_7d=2, consecutive_away=0, travel_km_7d=0.0, is_back_to_back=False, is_3_in_3_bus=False, fatigue_index=0.0)
+    log_fat = TeamLogistics(rest_hours=22.0, games_in_3d=2, games_in_4d=3, games_in_7d=4, consecutive_away=3, travel_km_7d=600.0, is_back_to_back=True, is_3_in_3_bus=False, fatigue_index=0.45)
+
+    def _p(sc: float, con: float) -> TeamRegimeProfile:
+        return TeamRegimeProfile(
+            team_canonical="t", total_games=14, regime_games=10, strength_diff_per_game=sc - con, tier_rank=1,
+            scored_shrunk=sc, conceded_shrunk=con, total_cv=0.18, lock_index=0.45, late_collapse_index=1.0,
+            blank_rate=0.15, over15_scored_rate=0.60, under_regime_rate=0.48, win_or_draw_rate=0.75, win_reg_rate=0.65,
+            corners_for_shrunk=5.8, corners_against_shrunk=4.4, hot_shooting_z=0.0,
+        )
+
+    soc = simulate_soccer_probabilities(build_league_priors("soccer", []), _p(1.9, 0.9), _p(1.1, 1.6), log_ok, log_fat)
+    assert soc["prob_home_goals_over"](0.5) > soc["prob_home_goals_over"](1.5) > 0.45
+    assert soc["prob_away_goals_under"](1.5) > 0.50
+
+    nba_priors = build_league_priors("basketball", [])
+    nba_priors.home_scored_avg = 113.0
+    nba_priors.away_scored_avg = 110.0
+    bball = simulate_basketball_probabilities(nba_priors, _p(116.0, 108.0), _p(106.0, 114.0), log_ok, log_fat)
+    assert bball["prob_home_points_over"](110.5) > 0.60
+    assert bball["prob_away_points_under"](110.5) > 0.60
+
+    hock = simulate_hockey_probabilities(build_league_priors("hockey", []), _p(3.6, 2.5), _p(2.4, 3.3), log_ok, log_fat)
+    assert hock["prob_home_goals_over"](2.5) > 0.60
+    assert hock["prob_away_goals_under"](2.5) > 0.50
+
+    hball = simulate_handball_probabilities(build_league_priors("handball", []), _p(32.0, 26.0), _p(26.0, 31.0), log_ok, log_fat)
+    assert hball["prob_home_goals_over"](30.5) > 0.60
+    assert hball["prob_away_goals_under"](27.5) > 0.60

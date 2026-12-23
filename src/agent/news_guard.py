@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 FALLBACK_GEMINI_MODELS = ("gemini-2.5-flash",)
 NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-DEFAULT_NVIDIA_MODELS = ("qwen/qwen4-35b-a3b", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+DEFAULT_NVIDIA_MODELS = ("nvidia/nemotron-3.5-super-vl-120b-a12b",)
 
 
 def strip_thinking_tags(text: str) -> str:
@@ -134,25 +134,26 @@ async def post_nvidia_with_fallback(
     primary_model: str,
     payload: dict[str, Any],
     fallback_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    per_attempt_timeout: float = 15.0,
 ) -> httpx.Response:
-    """Calls NVIDIA NIM OpenAI-compatible chat/completions with automatic fallback model on 429/5xx."""
+    """Calls NVIDIA NIM OpenAI-compatible chat/completions with fast timeout & automatic fallback."""
     models = [primary_model] + [m for m in (fallback_model, *DEFAULT_NVIDIA_MODELS) if m and m != primary_model]
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
     last_resp: httpx.Response | None = None
-    for mdl in models[:3]:
+    for mdl in models[:2]:
         req_body = {**payload, "model": mdl}
         try:
-            resp = await client.post(NVIDIA_CHAT_URL, headers=headers, json=req_body)
+            resp = await client.post(NVIDIA_CHAT_URL, headers=headers, json=req_body, timeout=per_attempt_timeout)
             last_resp = resp
             if resp.status_code == 200:
                 return resp
             if resp.status_code in (429, 500, 502, 503, 504):
                 logger.warning("NVIDIA NIM HTTP %s on %s — trying fallback model", resp.status_code, mdl)
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.8)
                 continue
             break
         except Exception as exc:
-            logger.warning("NVIDIA NIM error on %s: %s — trying fallback model", mdl, exc)
+            logger.warning("NVIDIA NIM error on %s (%s: %s) — trying fallback model", mdl, type(exc).__name__, exc)
             continue
     if last_resp is not None:
         return last_resp
@@ -165,7 +166,7 @@ async def check_pick_pre_match_news(
     model: str = "gemini-3-flash-preview",
     league_note: str = "",
     nvidia_api_key: str = "",
-    nvidia_model: str = "qwen/qwen4-35b-a3b",
+    nvidia_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b",
 ) -> NewsVerdict:
     """
     Qualitative Pre-Match Guard running strictly on finalist picks & held-back traps:
@@ -256,7 +257,7 @@ async def check_pick_pre_match_news(
                 safer_suggestion=str(parsed.get("safer_suggestion") or "").strip()[:120],
             )
     except Exception as exc:
-        logger.warning("Pre-match news guard fallback CONFIRM (%s): %s", cand.match.home_team, exc)
+        logger.warning("Pre-match news guard fallback CONFIRM (%s): %s: %s", cand.match.home_team, type(exc).__name__, exc)
         return NewsVerdict(verdict="CONFIRM", note="")
 
 
@@ -266,7 +267,7 @@ async def run_news_guard_batch(
     model: str = "gemini-3-flash-preview",
     league_notes_map: dict[str, str] | None = None,
     nvidia_api_key: str = "",
-    nvidia_model: str = "qwen/qwen4-35b-a3b",
+    nvidia_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b",
 ) -> dict[str, NewsVerdict]:
     """
     Runs the pre-match news guard with gentle concurrency (2 parallel) using NVIDIA NIM primary -> Gemini fallback.

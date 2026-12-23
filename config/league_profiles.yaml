@@ -108,7 +108,7 @@ leagues:
     tempo_mult: 1.04
     card_strictness_mult: 0.98
     fatigue_sensitivity_mult: 1.12
-    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    allowed_markets: ["team_total_home", "team_total_away", "corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
     notes: "Ultra-sharp 1X2/Totals; high pace & wing corners; festive Dec/Jan congestion."
 
   esp_laliga:
@@ -117,7 +117,7 @@ leagues:
     tempo_mult: 0.96
     card_strictness_mult: 1.08
     standings_urgency_mult: 1.05
-    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    allowed_markets: ["team_total_home", "team_total_away", "corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
     notes: "Strict referee card culture, slower tactical build-up, strong home-away splits."
 
   ita_serie_a:
@@ -125,7 +125,7 @@ leagues:
     home_advantage_mult: 1.03
     tempo_mult: 0.97
     card_strictness_mult: 1.06
-    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    allowed_markets: ["team_total_home", "team_total_away", "corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
     notes: "Tactical structure, disciplined low-event halves, elevated tactical foul cards."
 
   ger_bundesliga:
@@ -134,7 +134,7 @@ leagues:
     tempo_mult: 1.06
     card_strictness_mult: 0.94
     block_under_locks: true
-    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    allowed_markets: ["team_total_home", "team_total_away", "corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
     notes: "High-transition open football; avoid blind Under locks."
 
   fra_ligue1:
@@ -142,7 +142,7 @@ leagues:
     home_advantage_mult: 1.02
     tempo_mult: 0.98
     top_heavy_cliff: true
-    allowed_markets: ["corners_home", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
+    allowed_markets: ["team_total_home", "team_total_away", "corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away", "1up", "2up"]
     notes: "Physical midfield battles, PSG top-heavy cliff."
 
   # --- TIER-2 & SECONDARY SOCCER (Primary 80% Engine) ---

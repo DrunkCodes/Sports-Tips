@@ -45,7 +45,9 @@ logger = logging.getLogger(__name__)
 
 HIGH_URGENCY_ZONES = {"TITLE_PROMO_CHASE", "PLAYOFF_BUBBLE_CHASE", "SURVIVAL_FIGHT"}
 LOW_URGENCY_ZONES = {"DEAD_ZONE", "ELIMINATED_APATHY"}
-DERIVATIVE_MARKETS = {"corners_home", "corners_total", "cards_total", "cards_home", "cards_away"}
+DERIVATIVE_MARKETS = {"corners_home", "corners_away", "corners_total", "cards_total", "cards_home", "cards_away"}
+SINGLE_TEAM_MARKETS = {"team_total_home", "team_total_away", "corners_home", "corners_away", "cards_home", "cards_away"}
+COMBINED_TOTAL_MARKETS = {"total", "corners_total", "cards_total"}
 
 
 @dataclass
@@ -94,8 +96,8 @@ def _is_vetoed_by_psychology_or_process(
       3. Mirage Host (winning while getting battered on shots/OT) vs Shot-Dominant Visitor.
       4. Fading Lower-Table Host vs Surging Higher-Table Visitor.
     """
-    backing_home = archetype in ("home_attack", "home_control", "corners_territory", "home_1up", "home_2up")
-    backing_away = archetype in ("away_1up", "away_control")
+    backing_home = archetype in ("home_attack", "home_control", "home_team_over", "corners_territory", "home_1up", "home_2up")
+    backing_away = archetype in ("away_1up", "away_control", "away_team_over", "away_corners_territory")
 
     # 1. Knockout Two-Leg Aggregate Traps
     if backing_home and ko_ctx.second_leg_cushion_trap:
@@ -264,6 +266,78 @@ def _catalyst_pillar_points(
         if (home_prof.corners_for_shrunk + away_prof.corners_for_shrunk) >= 10.6:
             pts += 6.5
             notes.append("Both teams attack down the wings and generate high corner counts")
+    elif archetype == "away_corners_territory":
+        if away_prof.corners_for_shrunk >= 4.8 and away_proc.process_dominance >= 0.06:
+            pts += 15.5
+            notes.append(f"Consistent attacking width: Visitors average {away_prof.corners_for_shrunk:.1f} corners per away match")
+        if away_st and away_st.urgency_zone in HIGH_URGENCY_ZONES:
+            pts += 6.0
+            notes.append("High table urgency pushes the away side to attack down the flanks")
+    elif archetype == "home_team_over":
+        # Isolates the Home side's own scoring delivery without gambling on opponent scoring!
+        if away_prof.late_collapse_index >= 1.22:
+            pts += 8.5
+            notes.append("Visitors tire late and leak chances down the stretch")
+        if home_prof.scored_shrunk > away_prof.scored_shrunk or home_prof.tier_rank <= away_prof.tier_rank:
+            pts += 7.5
+            notes.append(f"Strong home scoring habit (averaging {home_prof.scored_shrunk:.1f} at home)")
+        if home_proc.process_dominance >= 0.12 or (home_proc.process_dominance - away_proc.process_dominance) >= 0.18:
+            pts += 7.5
+            notes.append("Home side is consistently generating strong attacking pressure")
+        if home_st and home_st.urgency_zone in HIGH_URGENCY_ZONES:
+            pts += 6.5
+            notes.append("High table motivation keeps the home attack pushing forward")
+        if sport == "soccer" and home_prof.blank_rate <= 0.18:
+            pts += 5.5
+    elif archetype == "away_team_over":
+        # Isolates the Away side's own scoring delivery (e.g. Betis O0.5, rested away NBA attack)
+        if home_log.fatigue_index >= 0.18 or home_prof.late_collapse_index >= 1.22:
+            pts += 8.5
+            notes.append("Home defense is vulnerable to fatigue and concedes regular chances")
+        if away_prof.scored_shrunk >= home_prof.scored_shrunk or away_prof.tier_rank <= home_prof.tier_rank:
+            pts += 8.0
+            notes.append(f"Reliable road attack averaging {away_prof.scored_shrunk:.1f} away from home")
+        if away_proc.process_dominance >= 0.10 or (away_proc.process_dominance - home_proc.process_dominance) >= 0.15:
+            pts += 7.5
+            notes.append("Visitors have been controlling tempo and creating quality scoring chances")
+        if away_st and away_st.urgency_zone in HIGH_URGENCY_ZONES:
+            pts += 6.5
+            notes.append("Table pressure keeps the visitors attacking on the road")
+        if sport == "soccer" and away_prof.blank_rate <= 0.22:
+            pts += 5.5
+            notes.append(f"Visitors score in {(1.0 - away_prof.blank_rate):.0%} of their away league games")
+    elif archetype == "away_team_under":
+        # Isolates a tired, hot-shooting, or low-scoring Away side without relying on Home staying under!
+        if away_log.fatigue_index >= 0.18 or away_log.is_back_to_back or away_log.is_3_in_3_bus:
+            pts += 8.5
+            notes.append("Visitors enter on heavy schedule fatigue, dragging down their scoring output")
+        if home_prof.lock_index >= 0.50:
+            pts += 8.5
+            notes.append("Disciplined home defense consistently limits visiting scorers")
+        if sport == "soccer" and away_prof.blank_rate >= 0.36:
+            pts += 9.5
+            notes.append(f"Visitors struggle on the road, failing to score in {away_prof.blank_rate:.0%} of away games")
+        if sport == "basketball" and away_prof.hot_shooting_z >= 1.15:
+            pts += 9.5
+            notes.append("Unsustainable recent shooting inflated the visitor's team scoring line")
+        if away_prof.tier_rank >= 2 and home_prof.tier_rank == 1:
+            pts += 6.5
+    elif archetype == "home_team_under":
+        # Isolates a tired, cold, or over-inflated Home side without relying on Away staying under!
+        if home_log.fatigue_index >= 0.18 or home_log.is_back_to_back:
+            pts += 9.0
+            notes.append("Home side is on short turnaround fatigue, capping their offensive pace")
+        if away_prof.lock_index >= 0.52:
+            pts += 8.5
+            notes.append("Tight visiting defense slows down home scoring chances")
+        if sport == "soccer" and home_prof.blank_rate >= 0.34:
+            pts += 9.0
+            notes.append(f"Home attack has struggled to convert, blanking in {home_prof.blank_rate:.0%} of home matches")
+        if sport == "basketball" and home_prof.hot_shooting_z >= 1.15:
+            pts += 9.5
+            notes.append("Recent hot shooting inflated the home team total above their normal scoring rate")
+        if home_proc.last_match_tax >= 0.18:
+            pts += 6.5
     elif archetype == "corners_low":
         if (home_prof.corners_for_shrunk + away_prof.corners_for_shrunk) <= 9.0:
             pts += 16.0
@@ -546,7 +620,12 @@ def evaluate_upcoming_slate(
                 and cand.ev_percent >= min_ev
                 and active_min_odds <= cand.odds_decimal <= max_odds
             ):
-                if not best_single or cand.trust_score > best_single.trust_score:
+                # Prefer focused single-team picks (+2 internal tie-break) over noisier combined two-team totals
+                def _match_rank_score(c: CandidatePick) -> tuple[int, float]:
+                    bonus = 2 if c.market_code in SINGLE_TEAM_MARKETS else 0
+                    return (c.trust_score + bonus, c.ev_percent)
+
+                if not best_single or _match_rank_score(cand) > _match_rank_score(best_single):
                     best_single = cand
 
         if best_single:
@@ -569,10 +648,19 @@ def evaluate_upcoming_slate(
     sb_ladder: list[int] = [int(x) for x in (st_cfg.get("sportybet_progressive_thresholds") or [72, 76, 81, 85])]
     fallback_min = int(eng_cfg.get("major_fallback_trigger_count", 2))
 
-    # Merge Non-Major priority with Major-League high-conviction setups (NBA/Euro Q1-1H, Corners, Rest cliffs)
+    # Merge Non-Major priority with Major-League high-conviction setups (Team Totals, NBA/Euro Q1-1H, Corners, Rest cliffs)
     merged_pool = list(non_major)
     for m_pick in major:
-        if len(merged_pool) < fallback_min or m_pick.trust_score >= 76 or m_pick.market_code in ("q1_total", "h1_total", "h1_spread", "corners_home", "corners_total"):
+        if (
+            len(merged_pool) < fallback_min
+            or m_pick.trust_score >= 76
+            or m_pick.market_code in (
+                "q1_total", "h1_total", "h1_spread",
+                "team_total_home", "team_total_away",
+                "corners_home", "corners_away", "corners_total",
+                "cards_home", "cards_away",
+            )
+        ):
             merged_pool.append(m_pick)
     merged_pool.sort(key=lambda c: (c.trust_score, c.ev_percent), reverse=True)
 
@@ -732,14 +820,7 @@ def _score_match_markets(
         )
         for snap in odds_rows:
             if lg.tier == "non_major":
-                if snap.market_code == "team_total_home" and snap.selection == "over" and snap.line == 1.5:
-                    add_if_viable(
-                        f"{match.home_team} — Over 1.5 Team Goals",
-                        "team_total_home", "over", 1.5,
-                        sim["p_home_o15"], snap,
-                        home_prof.over15_scored_rate, "home_attack",
-                    )
-                elif snap.market_code == "dnb" and snap.selection == "home":
+                if snap.market_code == "dnb" and snap.selection == "home":
                     rate = (home_prof.win_or_draw_rate + (1.0 - away_prof.win_reg_rate)) / 2.0
                     add_if_viable(
                         f"{match.home_team} — Draw No Bet",
@@ -755,13 +836,15 @@ def _score_match_markets(
                         home_prof.win_or_draw_rate, "home_control",
                     )
                 elif snap.market_code == "total" and snap.selection == "under" and snap.line == 2.5:
-                    u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
-                    add_if_viable(
-                        "Under 2.5 Total Goals",
-                        "total", "under", 2.5,
-                        sim["prob_total_under"](2.5), snap,
-                        u_rate, "lock_under",
-                    )
+                    # Require BOTH teams to support low-scoring games before taking a combined match Under
+                    if min(home_prof.under_regime_rate, away_prof.under_regime_rate) >= 0.44 or ((home_prof.lock_index + away_prof.lock_index) / 2.0) >= 0.54:
+                        u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
+                        add_if_viable(
+                            "Under 2.5 Total Goals",
+                            "total", "under", 2.5,
+                            sim["prob_total_under"](2.5), snap,
+                            u_rate, "lock_under",
+                        )
                 elif snap.market_code == "btts" and snap.selection == "no":
                     b_rate = max(away_prof.blank_rate, (home_prof.blank_rate + away_prof.blank_rate + home_prof.lock_index) / 2.2)
                     add_if_viable(
@@ -777,6 +860,44 @@ def _score_match_markets(
                         sim["prob_home_spread"](snap.line), snap,
                         max(home_prof.win_reg_rate, home_prof.over15_scored_rate), "home_attack",
                     )
+
+            # Single-Team Goal Totals (Both Non-Major & Major Soccer — isolate the exact team likely to deliver!)
+            if snap.market_code == "team_total_home" and snap.selection == "over" and snap.line in (0.5, 1.5, 2.5):
+                p_ho = sim["prob_home_goals_over"](snap.line)
+                h_rate = (1.0 - home_prof.blank_rate) if snap.line == 0.5 else (home_prof.over15_scored_rate if snap.line == 1.5 else p_ho)
+                add_if_viable(
+                    f"{match.home_team} — Over {snap.line:g} Team Goals",
+                    "team_total_home", "over", snap.line,
+                    p_ho, snap,
+                    max(h_rate, p_ho * 0.96), "home_team_over",
+                )
+            elif snap.market_code == "team_total_home" and snap.selection == "under" and snap.line in (0.5, 1.5):
+                p_hu = sim["prob_home_goals_under"](snap.line)
+                h_urate = home_prof.blank_rate if snap.line == 0.5 else (1.0 - home_prof.over15_scored_rate)
+                add_if_viable(
+                    f"{match.home_team} — Under {snap.line:g} Team Goals",
+                    "team_total_home", "under", snap.line,
+                    p_hu, snap,
+                    h_urate, "home_team_under",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "over" and snap.line in (0.5, 1.5, 2.5):
+                p_ao = sim["prob_away_goals_over"](snap.line)
+                a_rate = (1.0 - away_prof.blank_rate) if snap.line == 0.5 else (away_prof.over15_scored_rate if snap.line == 1.5 else p_ao)
+                add_if_viable(
+                    f"{match.away_team} — Over {snap.line:g} Team Goals",
+                    "team_total_away", "over", snap.line,
+                    p_ao, snap,
+                    max(a_rate, p_ao * 0.96), "away_team_over",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "under" and snap.line in (0.5, 1.5):
+                p_au = sim["prob_away_goals_under"](snap.line)
+                a_urate = away_prof.blank_rate if snap.line == 0.5 else (1.0 - away_prof.over15_scored_rate)
+                add_if_viable(
+                    f"{match.away_team} — Under {snap.line:g} Team Goals",
+                    "team_total_away", "under", snap.line,
+                    p_au, snap,
+                    a_urate, "away_team_under",
+                )
 
             # SportyBet 1UP & 2UP Early Payout Markets (Dedicated SportyBet Section!)
             open_match_for_1up = (sim["lam_home"] + sim["lam_away"] >= 2.40) and (sim["p_zero_zero"] <= 0.11)
@@ -813,6 +934,14 @@ def _score_match_markets(
                     "corners_home", "over", snap.line,
                     sim["prob_home_corners_over"](snap.line), snap,
                     c_rate, "corners_territory",
+                )
+            elif snap.market_code == "corners_away" and snap.selection == "over":
+                ca_rate = min(0.88, away_prof.corners_for_shrunk / max(3.2, snap.line + 1.2))
+                add_if_viable(
+                    f"{match.away_team} — Over {snap.line:g} Team Corners",
+                    "corners_away", "over", snap.line,
+                    sim["prob_away_corners_over"](snap.line), snap,
+                    ca_rate, "away_corners_territory",
                 )
             elif snap.market_code == "corners_total" and snap.selection == "over":
                 p_co = sim["prob_corners_total_over"](snap.line)
@@ -897,12 +1026,45 @@ def _score_match_markets(
                     o_rate, "hockey_over",
                 )
             elif snap.market_code == "total" and snap.selection == "under" and snap.line in (5.5, 6.0) and lg.tier == "non_major":
-                u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
+                if min(home_prof.under_regime_rate, away_prof.under_regime_rate) >= 0.42:
+                    u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
+                    add_if_viable(
+                        f"Under {snap.line:g} Total Goals",
+                        "total", "under", snap.line,
+                        sim["prob_total_under"](snap.line), snap,
+                        u_rate, "lock_under",
+                    )
+            elif snap.market_code == "team_total_home" and snap.selection == "over" and snap.line in (1.5, 2.5, 3.5):
+                p_ho = sim["prob_home_goals_over"](snap.line)
                 add_if_viable(
-                    f"Under {snap.line:g} Total Goals",
-                    "total", "under", snap.line,
-                    sim["prob_total_under"](snap.line), snap,
-                    u_rate, "lock_under",
+                    f"{match.home_team} — Over {snap.line:g} Team Goals",
+                    "team_total_home", "over", snap.line,
+                    p_ho, snap,
+                    max(home_prof.over15_scored_rate, p_ho * 0.96), "home_team_over",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "under" and snap.line in (1.5, 2.5, 3.5):
+                p_au = sim["prob_away_goals_under"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Under {snap.line:g} Team Goals",
+                    "team_total_away", "under", snap.line,
+                    p_au, snap,
+                    max(1.0 - away_prof.over15_scored_rate, p_au * 0.95), "away_team_under",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "over" and snap.line in (1.5, 2.5, 3.5):
+                p_ao = sim["prob_away_goals_over"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Over {snap.line:g} Team Goals",
+                    "team_total_away", "over", snap.line,
+                    p_ao, snap,
+                    max(away_prof.over15_scored_rate, p_ao * 0.95), "away_team_over",
+                )
+            elif snap.market_code == "team_total_home" and snap.selection == "under" and snap.line in (1.5, 2.5, 3.5):
+                p_hu = sim["prob_home_goals_under"](snap.line)
+                add_if_viable(
+                    f"{match.home_team} — Under {snap.line:g} Team Goals",
+                    "team_total_home", "under", snap.line,
+                    p_hu, snap,
+                    max(1.0 - home_prof.over15_scored_rate, p_hu * 0.95), "home_team_under",
                 )
 
     elif match.sport == "basketball":
@@ -931,23 +1093,60 @@ def _score_match_markets(
                     home_prof.win_or_draw_rate, "home_control",
                 )
             elif snap.market_code == "total" and snap.selection == "under":
+                # Require BOTH teams to support a low-scoring total (no more single-team lock_index leaking into combined Under!)
                 u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
-                add_if_viable(
-                    f"Under {snap.line:g} Total Points",
-                    "total", "under", snap.line,
-                    sim["prob_total_under"](snap.line), snap,
-                    max(u_rate, max(home_prof.lock_index, away_prof.lock_index)), "lock_under",
-                )
+                joint_lock = (home_prof.lock_index + away_prof.lock_index) / 2.0
+                if min(home_prof.under_regime_rate, away_prof.under_regime_rate) >= 0.42 or joint_lock >= 0.54:
+                    add_if_viable(
+                        f"Under {snap.line:g} Total Points",
+                        "total", "under", snap.line,
+                        sim["prob_total_under"](snap.line), snap,
+                        max(u_rate, joint_lock), "lock_under",
+                    )
             elif snap.market_code == "total" and snap.selection == "over":
                 if max(home_prof.lock_index, away_prof.lock_index) <= 0.52 and away_log.fatigue_index <= 0.35 and not ko_ctx.is_knockout:
                     o_rate = 1.0 - ((home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0)
-                    p_fo = sim["prob_total_over"](snap.line)
-                    add_if_viable(
-                        f"Over {snap.line:g} Total Points",
-                        "total", "over", snap.line,
-                        p_fo, snap,
-                        max(o_rate, p_fo), "bball_full_over",
-                    )
+                    if min(1.0 - home_prof.under_regime_rate, 1.0 - away_prof.under_regime_rate) >= 0.42:
+                        p_fo = sim["prob_total_over"](snap.line)
+                        add_if_viable(
+                            f"Over {snap.line:g} Total Points",
+                            "total", "over", snap.line,
+                            p_fo, snap,
+                            max(o_rate, p_fo * 0.96), "bball_full_over",
+                        )
+            # Single-Team Total Points (isolate the specific fresh attack OR tired/hot-shooting team!)
+            elif snap.market_code == "team_total_home" and snap.selection == "over":
+                p_ho = sim["prob_home_points_over"](snap.line)
+                add_if_viable(
+                    f"{match.home_team} — Over {snap.line:g} Team Points",
+                    "team_total_home", "over", snap.line,
+                    p_ho, snap,
+                    min(0.88, max(p_ho, home_prof.win_or_draw_rate * 0.95)), "home_team_over",
+                )
+            elif snap.market_code == "team_total_home" and snap.selection == "under":
+                p_hu = sim["prob_home_points_under"](snap.line)
+                add_if_viable(
+                    f"{match.home_team} — Under {snap.line:g} Team Points",
+                    "team_total_home", "under", snap.line,
+                    p_hu, snap,
+                    min(0.88, max(p_hu, away_prof.lock_index)), "home_team_under",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "over":
+                p_ao = sim["prob_away_points_over"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Over {snap.line:g} Team Points",
+                    "team_total_away", "over", snap.line,
+                    p_ao, snap,
+                    min(0.88, max(p_ao, away_prof.win_or_draw_rate * 0.95)), "away_team_over",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "under":
+                p_au = sim["prob_away_points_under"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Under {snap.line:g} Team Points",
+                    "team_total_away", "under", snap.line,
+                    p_au, snap,
+                    min(0.88, max(p_au, home_prof.lock_index)), "away_team_under",
+                )
             # 1st Quarter (Q1) & 1st Half (1H) Points & Spreads (NBA & EuroLeague/EuroCup!)
             elif snap.market_code == "h1_total" and snap.selection == "under":
                 p_h1u = sim["prob_h1_total_under"](snap.line)
@@ -1029,21 +1228,55 @@ def _score_match_markets(
                 )
             elif snap.market_code == "total" and snap.selection == "under":
                 u_rate = (home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0
-                p_hu = sim["prob_total_under"](snap.line)
-                add_if_viable(
-                    f"Under {snap.line:g} Total Goals",
-                    "total", "under", snap.line,
-                    p_hu, snap,
-                    max(u_rate, p_hu), "lock_under",
-                )
+                if min(home_prof.under_regime_rate, away_prof.under_regime_rate) >= 0.42:
+                    p_hu = sim["prob_total_under"](snap.line)
+                    add_if_viable(
+                        f"Under {snap.line:g} Total Goals",
+                        "total", "under", snap.line,
+                        p_hu, snap,
+                        max(u_rate, p_hu * 0.95), "lock_under",
+                    )
             elif snap.market_code == "total" and snap.selection == "over":
                 o_rate = 1.0 - ((home_prof.under_regime_rate + away_prof.under_regime_rate) / 2.0)
-                p_ho = sim["prob_total_over"](snap.line)
+                if min(1.0 - home_prof.under_regime_rate, 1.0 - away_prof.under_regime_rate) >= 0.42:
+                    p_ho = sim["prob_total_over"](snap.line)
+                    add_if_viable(
+                        f"Over {snap.line:g} Total Goals",
+                        "total", "over", snap.line,
+                        p_ho, snap,
+                        max(o_rate, p_ho * 0.95), "handball_over",
+                    )
+            elif snap.market_code == "team_total_home" and snap.selection == "over":
+                p_ho = sim["prob_home_goals_over"](snap.line)
                 add_if_viable(
-                    f"Over {snap.line:g} Total Goals",
-                    "total", "over", snap.line,
+                    f"{match.home_team} — Over {snap.line:g} Team Goals",
+                    "team_total_home", "over", snap.line,
                     p_ho, snap,
-                    max(o_rate, p_ho), "handball_over",
+                    min(0.88, max(p_ho, home_prof.win_or_draw_rate * 0.95)), "home_team_over",
+                )
+            elif snap.market_code == "team_total_home" and snap.selection == "under":
+                p_hu = sim["prob_home_goals_under"](snap.line)
+                add_if_viable(
+                    f"{match.home_team} — Under {snap.line:g} Team Goals",
+                    "team_total_home", "under", snap.line,
+                    p_hu, snap,
+                    min(0.88, max(p_hu, away_prof.lock_index)), "home_team_under",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "over":
+                p_ao = sim["prob_away_goals_over"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Over {snap.line:g} Team Goals",
+                    "team_total_away", "over", snap.line,
+                    p_ao, snap,
+                    min(0.88, max(p_ao, away_prof.win_or_draw_rate * 0.95)), "away_team_over",
+                )
+            elif snap.market_code == "team_total_away" and snap.selection == "under":
+                p_au = sim["prob_away_goals_under"](snap.line)
+                add_if_viable(
+                    f"{match.away_team} — Under {snap.line:g} Team Goals",
+                    "team_total_away", "under", snap.line,
+                    p_au, snap,
+                    min(0.88, max(p_au, home_prof.lock_index)), "away_team_under",
                 )
 
     elif match.sport == "volleyball":
